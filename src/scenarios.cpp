@@ -603,10 +603,10 @@ void ScenarioManager::check(time_t currentTime)
       JsonArray actions = scenario[SKey::ACTIONS];
       executeActions(actions, currentTime);
 
-      char det[96];
-      snprintf(det, sizeof(det), "{\"id\":\"%s\",\"name\":\"%s\"}",
-               idStr, scenario[SKey::NAME].as<const char *>());
-      Mqtt.publishEvent(LogLevel::INFO, LogEvent::SCENARIO_FIRE, det);
+      JsonDocument det;
+      det["id"] = idStr;
+      det["name"] = scenario[SKey::NAME];
+      Mqtt.publishEventJson(LogLevel::INFO, LogEvent::SCENARIO_FIRE, det.as<JsonVariantConst>());
 
       rs->lastRun = currentTime;
       rs->fired = true;
@@ -642,10 +642,10 @@ bool ScenarioManager::run(const char* id, time_t now)
     rs->fired = true;
   }
 
-  char det[96];
-  snprintf(det, sizeof(det), "{\"id\":\"%s\",\"name\":\"%s\"}",
-           id, scenario[SKey::NAME] | "");
-  Mqtt.publishEvent(LogLevel::INFO, LogEvent::SCENARIO_FIRE, det);
+  JsonDocument det;
+  det["id"] = id;
+  det["name"] = scenario[SKey::NAME];
+  Mqtt.publishEventJson(LogLevel::INFO, LogEvent::SCENARIO_FIRE, det.as<JsonVariantConst>());
 
   DEBUG_SCENARIO("Manual run of scenario id=%s\n", id);
   return true;

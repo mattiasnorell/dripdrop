@@ -20,7 +20,12 @@ void handleSystemStatus() {
   JsonDocument doc;
   doc["firmware"] = FIRMWARE_VERSION;
   doc["uptime"] = status.uptime;
-  doc["uptimeFormatted"] = String(status.uptime / 86400000) + "d " + String((status.uptime / 3600000) % 24) + "h " + String((status.uptime / 60000) % 60) + "m";
+  char uptimeFormatted[24];
+  snprintf(uptimeFormatted, sizeof(uptimeFormatted), "%lud %luh %lum",
+           (unsigned long)(status.uptime / 86400000),
+           (unsigned long)((status.uptime / 3600000) % 24),
+           (unsigned long)((status.uptime / 60000) % 60));
+  doc["uptimeFormatted"] = uptimeFormatted;
   doc["freeHeap"] = status.freeHeap;
   doc["wifiConnected"] = status.wifiConnected;
   doc["wifiRssi"] = status.wifiRssi;

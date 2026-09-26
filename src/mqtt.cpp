@@ -122,21 +122,33 @@ void MqttManager::publishAvailability() {
   _mqttClient.publish(topic.c_str(), "online", true);
 }
 
+// Parse "<kind><id>/set" (kind includes its trailing '/', e.g. "relay/").
+static bool parseSetTopic(const char* relative, const char* kind, uint8_t& id) {
+  size_t kindLen = strlen(kind);
+  if (strncmp(relative, kind, kindLen) != 0) return false;
+  const char* digits = relative + kindLen;
+  char* end;
+  long v = strtol(digits, &end, 10);
+  if (end == digits || v < 0 || v > 255 || strcmp(end, "/set") != 0) return false;
+  id = (uint8_t)v;
+  return true;
+}
+
 void MqttManager::onMessage(char* topic, byte* payload, unsigned int length) {
-  char msg[length + 1];
+  // Commands are short ("ON", "OFF", "ABORT", {"duration":N}); ignore anything
+  // that doesn't fit rather than sizing a stack array from the network.
+  char msg[64];
+  if (length >= sizeof(msg)) return;
   memcpy(msg, payload, length);
   msg[length] = '\0';
 
-  String t(topic);
-  String prefix = _topicPrefix + "/";
-
-  if (!t.startsWith(prefix)) return;
-  String relative = t.substring(prefix.length());
+  const size_t prefixLen = _topicPrefix.length();
+  if (strncmp(topic, _topicPrefix.c_str(), prefixLen) != 0 || topic[prefixLen] != '/') return;
+  const char* relative = topic + prefixLen + 1;
+  uint8_t relayId;
 
   // Parse: relay/{id}/set
-  if (relative.startsWith("relay/") && relative.endsWith("/set")) {
-    String idStr = relative.substring(6, relative.length() - 4);
-    uint8_t relayId = idStr.toInt();
+  if (parseSetTopic(relative, "relay/", relayId)) {
     int8_t index = Relays.findByRelayId(relayId);
     if (index < 0) return;
 
@@ -151,9 +163,7 @@ void MqttManager::onMessage(char* topic, byte* payload, unsigned int length) {
   }
 
   // Parse: timer/{id}/set
-  if (relative.startsWith("timer/") && relative.endsWith("/set")) {
-    String idStr = relative.substring(6, relative.length() - 4);
-    uint8_t relayId = idStr.toInt();
+  if (parseSetTopic(relative, "timer/", relayId)) {
     if (!Relays.isValidId(relayId)) return;
 
     if (strcasecmp(msg, "ABORT") == 0) {
@@ -306,6 +316,32 @@ void MqttManager::publishEvent(const char* level, const char* event, const char*
   char topic[64];
   snprintf(topic, sizeof(topic), "%s/event", _topicPrefix.c_str());
   _mqttClient.publish(topic, payload);
+}
+
+void MqttManager::publishEventJson(const char* level, const char* event, JsonVariantConst details) {
+  if (!_mqttClient.connected()) return;
+
+  char topic[64];
+  snprintf(topic, sizeof(topic), "%s/event", _topicPrefix.c_str());
+
+  JsonDocument doc;
+  doc["app"]    = "dripdrop";
+  doc["module"] = deviceName;
+  doc["level"]  = level;
+  doc["event"]  = event;
+  if (!details.isNull()) doc["details"] = details;
+
+  // PubSubClient's buffer also holds the fixed header (up to 5 bytes), the
+  // 2-byte topic length and the topic; publish() fails if the total exceeds it.
+  const size_t maxPayload = MQTT_BUFFER_SIZE - 7 - strlen(topic);
+  if (measureJson(doc) > maxPayload) {
+    doc.remove("details");
+    doc["detailsTruncated"] = true;
+  }
+
+  char payload[MQTT_BUFFER_SIZE];
+  size_t n = serializeJson(doc, payload, sizeof(payload));
+  _mqttClient.publish(topic, reinterpret_cast<const uint8_t*>(payload), n, false);
 }
 
 void MqttManager::buildTopicPrefix() {

@@ -9,7 +9,7 @@
 #include "AppHtml.h"
 #include <LittleFS.h>
 
-static String getContentType(const String& path) {
+static const char* getContentType(const String& path) {
   if (path.endsWith(".html")) return "text/html";
   if (path.endsWith(".css"))  return "text/css";
   if (path.endsWith(".js"))   return "application/javascript";
@@ -27,8 +27,8 @@ static constexpr const char* WEBAPP_DIR = "/webapp";
 // Files are stored under WEBAPP_DIR on LittleFS; path is the request URI.
 static bool serveFile(const String& path) {
   String fsPath = String(WEBAPP_DIR) + path;
-  String gzPath = fsPath + ".gz";
-  /*if (LittleFS.exists(gzPath)) {
+  /*String gzPath = fsPath + ".gz";
+  if (LittleFS.exists(gzPath)) {
     File f = LittleFS.open(gzPath, "r");
     if (f) {
       server.sendHeader("Content-Encoding", "gzip");

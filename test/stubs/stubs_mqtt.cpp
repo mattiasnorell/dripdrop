@@ -17,3 +17,4 @@ void MqttManager::setServer(const char* server, uint16_t port) { _server = serve
 void MqttManager::setCredentials(const char* user, const char* password) { _user = user; _password = password; }
 void MqttManager::disconnect() {}
 void MqttManager::publishEvent(const char*, const char*, const char*) {}
+void MqttManager::publishEventJson(const char*, const char*, JsonVariantConst) {}

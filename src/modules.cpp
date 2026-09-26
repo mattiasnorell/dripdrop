@@ -8,6 +8,24 @@
 
 ModuleManager Modules;
 
+// Publish a module event whose details are {"uid", ["address"], "message"}.
+// Built with ArduinoJson so an arbitrary uid (it comes from the URL) is escaped.
+static void publishModuleEvent(const char *level, const char *event, const char *uid,
+                               const char *message, int addr = -1)
+{
+  JsonDocument d;
+  d["uid"] = uid;
+  if (addr >= 0)
+  {
+    char a[5];
+    snprintf(a, sizeof(a), "0x%02X", addr);
+    d["address"] = a;
+  }
+  if (message)
+    d["message"] = message;
+  Mqtt.publishEventJson(level, event, d.as<JsonVariantConst>());
+}
+
 // ============================================================================
 // Public API
 // ============================================================================
@@ -68,10 +86,7 @@ bool ModuleManager::registerModule(const char *uid)
   if (!findDiscovered(uid, discIdx))
   {
     DEBUG_PRINTF("[MODULE] registerModule: uid=%s not in last scan\n", uid);
-
-    char det[96];
-    snprintf(det, sizeof(det), "{\"uid\":\"%s\",\"message\":\"uid=%s not in last scan\"}", uid, uid);
-    Mqtt.publishEvent(LogLevel::WARNING,LogEvent::MODULE_REGISTRATION, det);
+    publishModuleEvent(LogLevel::WARNING, LogEvent::MODULE_REGISTRATION, uid, "not in last scan");
     return false;
   }
 
@@ -79,20 +94,14 @@ bool ModuleManager::registerModule(const char *uid)
   if (findRegistered(uid, regIdx))
   {
     DEBUG_PRINTF("[MODULE] registerModule: uid=%s already registered\n", uid);
-    char det[96];
-    snprintf(det, sizeof(det), "{\"uid\":\"%s\",\"message\":\"uid=%s already registered\"}", uid, uid);
-    Mqtt.publishEvent(LogLevel::WARNING,LogEvent::MODULE_REGISTRATION, det);
-
+    publishModuleEvent(LogLevel::WARNING, LogEvent::MODULE_REGISTRATION, uid, "already registered");
     return false;
   }
 
   if (_registeredCount >= MAX_MODULES)
   {
     DEBUG_PRINTLN(F("[MODULE] registerModule: registered module list full"));
-
-    char det[96];
-    snprintf(det, sizeof(det), "{\"uid\":\"%s\",\"message\":\"registered module list full\"}", uid);
-    Mqtt.publishEvent(LogLevel::WARNING,LogEvent::MODULE_REGISTRATION, det);
+    publishModuleEvent(LogLevel::WARNING, LogEvent::MODULE_REGISTRATION, uid, "registered module list full");
     return false;
   }
 
@@ -115,9 +124,7 @@ bool ModuleManager::registerModule(const char *uid)
   save();
   DEBUG_PRINTF("[MODULE] Registered uid=%s addr=0x%02X\n", m.uid, m.addr);
 
-  char det[96];
-  snprintf(det, sizeof(det), "{\"uid\":\"%s\",\"address\":\"0x%02X\",\"message\":\"Module registered\"}", uid, m.addr);
-  Mqtt.publishEvent(LogLevel::INFO,LogEvent::MODULE_REGISTRATION, det);
+  publishModuleEvent(LogLevel::INFO, LogEvent::MODULE_REGISTRATION, uid, "Module registered", m.addr);
 
   return true;
 }
@@ -151,9 +158,7 @@ bool ModuleManager::removeModule(const char *uid)
   save();
   DEBUG_PRINTF("[MODULE] Removed uid=%s\n", uid);
 
-  char det[96];
-  snprintf(det, sizeof(det), "{\"uid\":\"%s\"}", uid);
-  Mqtt.publishEvent(LogLevel::INFO,LogEvent::MODULE_REMOVED, det);
+  publishModuleEvent(LogLevel::INFO, LogEvent::MODULE_REMOVED, uid, nullptr);
 
   return true;
 }
@@ -427,9 +432,7 @@ void ModuleManager::save()
 
   DEBUG_PRINTF("[MODULE] Saved %d registered module(s)\n", _registeredCount);
 
-  String output;
-  serializeJson(doc, output);
-  Mqtt.publishEvent(LogLevel::INFO,LogEvent::MODULE_SAVE, output.c_str());
+  Mqtt.publishEventJson(LogLevel::INFO, LogEvent::MODULE_SAVE, doc.as<JsonVariantConst>());
 }
 
 // ============================================================================

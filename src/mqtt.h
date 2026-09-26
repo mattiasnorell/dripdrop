@@ -15,6 +15,7 @@
 #include <Arduino.h>
 #include <WiFi.h>
 #include <PubSubClient.h>
+#include <ArduinoJson.h>
 #include "config.h"
 
 // Log severity level constants
@@ -59,6 +60,10 @@ public:
   void publishSensorReading(const char* uid, float value, const char* type, const char* unit);
   void publishAllSensorReadings();
   void publishEvent(const char* level, const char* event, const char* details = nullptr);
+  // Like publishEvent(), but details are a JSON value, so user-supplied strings
+  // are escaped. Details too large for the MQTT buffer are dropped and the
+  // event carries "detailsTruncated": true instead.
+  void publishEventJson(const char* level, const char* event, JsonVariantConst details);
 
   bool isConnected() const;
 

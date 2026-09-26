@@ -34,9 +34,10 @@ void handleScenarioAdd() {
     return;
   }
 
-  char d[96];
-  snprintf(d, sizeof(d), "{\"id\":\"%s\",\"name\":\"%s\"}", newId.c_str(), input["name"].as<const char*>());
-  Mqtt.publishEvent(LogLevel::INFO, LogEvent::SCENARIO_ADD, d);
+  JsonDocument d;
+  d["id"] = newId;
+  d["name"] = input["name"];
+  Mqtt.publishEventJson(LogLevel::INFO, LogEvent::SCENARIO_ADD, d.as<JsonVariantConst>());
 
   JsonDocument response;
   response["message"] = "ok";
@@ -64,9 +65,10 @@ void handleScenarioUpdate() {
     return;
   }
 
-  char d[96];
-  snprintf(d, sizeof(d), "{\"id\":\"%s\",\"name\":\"%s\"}", id.c_str(), input["name"].as<const char*>());
-  Mqtt.publishEvent(LogLevel::INFO, LogEvent::SCENARIO_UPDATE, d);
+  JsonDocument d;
+  d["id"] = id;
+  d["name"] = input["name"];
+  Mqtt.publishEventJson(LogLevel::INFO, LogEvent::SCENARIO_UPDATE, d.as<JsonVariantConst>());
   sendJsonResponse(200, "ok");
 }
 
@@ -81,9 +83,9 @@ void handleScenarioDelete() {
     return;
   }
 
-  char d[48];
-  snprintf(d, sizeof(d), "{\"id\":\"%s\"}", id.c_str());
-  Mqtt.publishEvent(LogLevel::INFO, LogEvent::SCENARIO_DELETE, d);
+  JsonDocument d;
+  d["id"] = id;
+  Mqtt.publishEventJson(LogLevel::INFO, LogEvent::SCENARIO_DELETE, d.as<JsonVariantConst>());
   sendJsonResponse(200, "ok");
 }
 
