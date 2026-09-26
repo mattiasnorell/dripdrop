@@ -72,6 +72,7 @@ public:
   const String& getServer() const   { return _server; }
   uint16_t getPort() const          { return _port; }
   const String& getUser() const     { return _user; }
+  const String& getPassword() const { return _password; }
 
   void setEnabled(bool enabled);
   bool getEnabled() const            { return _enabled; }

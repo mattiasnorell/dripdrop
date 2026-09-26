@@ -119,18 +119,6 @@ void RelayController::writeHardware(uint8_t index, bool on) {
   digitalWrite(_relays[index].pin, level);
 }
 
-bool RelayController::readHardware(uint8_t index) const {
-  if (!isValidIndex(index)) return false;
-
-  uint8_t level = digitalRead(_relays[index].pin);
-
-  if (RELAY_ACTIVE_HIGH) {
-    return level == HIGH;
-  } else {
-    return level == LOW;
-  }
-}
-
 bool RelayController::setCustomName(uint8_t index, const char* name) {
   if (!isValidIndex(index)) return false;
 

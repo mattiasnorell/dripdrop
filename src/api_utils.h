@@ -20,7 +20,6 @@ extern WebServer server;
 // Global state shared between dripdrop.cpp and handler files
 extern bool apMode;
 extern std::atomic<bool> ntpSynced;
-extern unsigned long lastNtpSync;
 extern String deviceName;
 extern String wifiSsid;
 extern String wifiPassword;

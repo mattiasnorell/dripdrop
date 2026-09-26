@@ -56,7 +56,6 @@ WebServer server(HTTP_PORT);
 
 static unsigned long lastScenarioCheck = 0;
 static unsigned long lastWifiCheck = 0;
-unsigned long lastNtpSync = 0;
 std::atomic<bool> ntpSynced{ false };
 bool apMode = false;
 String deviceName = "dripdrop";
@@ -268,7 +267,6 @@ void setupNtp() {
   struct timeval tv = { fallback, 0 };
   settimeofday(&tv, nullptr);
   ntpSynced = true;
-  lastNtpSync = millis();
 
   DEBUG_PRINTF("Fallback time set to build timestamp: %ld\n", (long)fallback);
   DEBUG_PRINTLN(F("NTP configured"));
@@ -329,6 +327,7 @@ void saveSettings() {
     doc["mqttServer"]   = Mqtt.getServer();
     doc["mqttPort"]     = Mqtt.getPort();
     doc["mqttUser"]     = Mqtt.getUser();
+    if (Mqtt.getPassword().length() > 0) doc["mqttPassword"] = Mqtt.getPassword();
   }
 
   if (wifiSsid.length() > 0)     doc["wifiSsid"]     = wifiSsid;

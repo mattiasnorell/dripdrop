@@ -27,8 +27,6 @@
 
 // WiFi connection settings
 constexpr uint8_t WIFI_CONNECT_TIMEOUT_SEC = 30;
-constexpr uint8_t WIFI_RETRY_DELAY_SEC = 10;
-constexpr uint8_t WIFI_MAX_RETRIES = 3;
 constexpr unsigned long WIFI_RECONNECT_INTERVAL_MS = 30000;  // Check every 30 seconds
 
 // =============================================================================
@@ -123,9 +121,6 @@ constexpr const char* NTP_SERVER_SECONDARY = "time.nist.gov";
   #define DST_OFFSET_SEC 3600
 #endif
 
-// NTP sync interval in milliseconds (default: 1 hour)
-constexpr unsigned long NTP_SYNC_INTERVAL_MS = 3600000UL;
-
 // =============================================================================
 // Hardware Configuration
 // =============================================================================
@@ -184,16 +179,6 @@ constexpr uint32_t CALL_URL_TIMEOUT_MS      = 2500;
 constexpr uint16_t CALL_URL_MAX_URL_LEN     = 256;
 constexpr uint16_t CALL_URL_MAX_HEADERS_LEN = 512;
 constexpr uint16_t CALL_URL_MAX_BODY_LEN    = 512;
-
-// =============================================================================
-// Sensor Configuration (I2C)
-// =============================================================================
-
-// I2C addresses for sensor boards
-constexpr uint8_t SENSOR_ADDR_TEMP1  = 0x40;
-constexpr uint8_t SENSOR_ADDR_HUM1   = 0x00;  // Not connected yet
-constexpr uint8_t SENSOR_ADDR_SOIL1  = 0x00;  // Not connected yet
-constexpr uint8_t SENSOR_ADDR_WATER1 = 0x00;  // Not connected yet
 
 // =============================================================================
 // Timing Configuration

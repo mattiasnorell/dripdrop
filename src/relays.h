@@ -96,11 +96,6 @@ private:
   void writeHardware(uint8_t index, bool on);
 
   /**
-   * Read from relay hardware
-   */
-  bool readHardware(uint8_t index) const;
-
-  /**
    * Load custom names from LittleFS
    */
   void loadNames();

@@ -72,6 +72,5 @@ bool RelayController::setCustomName(uint8_t index, const char* name) {
 }
 
 void RelayController::writeHardware(uint8_t, bool) {}
-bool RelayController::readHardware(uint8_t) const { return false; }
 void RelayController::loadNames() {}
 void RelayController::saveNames() {}

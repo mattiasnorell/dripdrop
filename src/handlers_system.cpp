@@ -98,7 +98,6 @@ void handleSystemTimePost() {
   settimeofday(&tv, nullptr);
 
   ntpSynced = true;
-  lastNtpSync = millis();
 
   sendJsonResponse(200, "ok");
 }
