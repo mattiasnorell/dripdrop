@@ -6,7 +6,7 @@
  * file, preserving root-level config) and then flashes the firmware and reboots.
  *
  * Mirrors the existing push-based OTA (handlers_ota.cpp) and reuses the
- * HTTPS-with-setInsecure pattern from scenarios.cpp.
+ * HTTPS-with-setInsecure pattern from scenario_actions.cpp.
  */
 
 #include <HTTPClient.h>
@@ -14,6 +14,7 @@
 #include <Update.h>
 #include <LittleFS.h>
 #include <esp_task_wdt.h>
+#include <memory>
 #include "api_utils.h"
 #include "config.h"
 
@@ -23,37 +24,40 @@ static String getUpdateBaseUrl() {
   return String(UPDATE_BASE_URL);
 }
 
-// Begin a GET on `http`. For https URLs a TLS client is allocated into
-// *secureClient (the caller must delete it after http.end() via endGet()).
+// Removes the loop task from the task watchdog for the lifetime of the guard.
+// Every request here can block for up to UPDATE_HTTP_TIMEOUT_MS, past the
+// watchdog, and the destructor re-adds it on every early-return path.
+struct WatchdogPause {
+  WatchdogPause()  { esp_task_wdt_delete(NULL); }
+  ~WatchdogPause() { esp_task_wdt_add(NULL); }
+};
+
+// Begin a GET on `http`. For https URLs a TLS client is allocated into `tls`,
+// which must outlive the request (declare it before `http`).
 // Returns the HTTP status code (negative on connection error).
-static int beginGet(HTTPClient& http, WiFiClientSecure*& secureClient, const String& url) {
-  secureClient = nullptr;
+static int beginGet(HTTPClient& http, std::unique_ptr<WiFiClientSecure>& tls, const String& url) {
   http.setTimeout(UPDATE_HTTP_TIMEOUT_MS);
   http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);  // GitHub release assets 302 to a CDN
   if (url.startsWith("https://")) {
     // HTTPS: cert verification skipped — standard for embedded devices
-    secureClient = new WiFiClientSecure;
-    secureClient->setInsecure();
-    if (!http.begin(*secureClient, url)) return -1;
+    tls.reset(new WiFiClientSecure);
+    tls->setInsecure();
+    tls->setHandshakeTimeout(UPDATE_HTTP_TIMEOUT_MS / 1000);  // default is 120 s
+    if (!http.begin(*tls, url)) return -1;
   } else {
     if (!http.begin(url)) return -1;
   }
   return http.GET();
 }
 
-static void endGet(HTTPClient& http, WiFiClientSecure* secureClient) {
-  http.end();
-  if (secureClient) delete secureClient;
-}
-
 // Download `url` into `fsPath` on LittleFS, creating parent dirs as needed.
 static bool downloadToFile(const String& url, const String& fsPath) {
+  std::unique_ptr<WiFiClientSecure> tls;
   HTTPClient http;
-  WiFiClientSecure* secureClient;
-  int code = beginGet(http, secureClient, url);
+  int code = beginGet(http, tls, url);
   if (code != HTTP_CODE_OK) {
     DEBUG_PRINTF("[UPD] GET %s -> %d\n", url.c_str(), code);
-    endGet(http, secureClient);
+    http.end();
     return false;
   }
 
@@ -64,13 +68,13 @@ static bool downloadToFile(const String& url, const String& fsPath) {
   File f = LittleFS.open(fsPath, "w");
   if (!f) {
     DEBUG_PRINTF("[UPD] open %s failed\n", fsPath.c_str());
-    endGet(http, secureClient);
+    http.end();
     return false;
   }
 
   int written = http.writeToStream(&f);
   f.close();
-  endGet(http, secureClient);
+  http.end();
 
   if (written < 0) {
     DEBUG_PRINTF("[UPD] write %s failed: %d\n", fsPath.c_str(), written);
@@ -82,25 +86,25 @@ static bool downloadToFile(const String& url, const String& fsPath) {
 
 // Download `url` and stream it straight into the firmware partition.
 static bool downloadFirmware(const String& url) {
+  std::unique_ptr<WiFiClientSecure> tls;
   HTTPClient http;
-  WiFiClientSecure* secureClient;
-  int code = beginGet(http, secureClient, url);
+  int code = beginGet(http, tls, url);
   if (code != HTTP_CODE_OK) {
     DEBUG_PRINTF("[UPD] firmware GET -> %d\n", code);
-    endGet(http, secureClient);
+    http.end();
     return false;
   }
 
   int len = http.getSize();
   if (!Update.begin(len > 0 ? (size_t)len : UPDATE_SIZE_UNKNOWN, U_FLASH)) {
     DEBUG_PRINTF("[UPD] Update.begin failed: %s\n", Update.errorString());
-    endGet(http, secureClient);
+    http.end();
     return false;
   }
 
   size_t written = Update.writeStream(*http.getStreamPtr());
   bool ok = Update.end(true);
-  endGet(http, secureClient);
+  http.end();
 
   if (!ok || written == 0) {
     DEBUG_PRINTF("[UPD] firmware flash failed: %s\n", Update.errorString());
@@ -140,18 +144,24 @@ void handleSystemUpdate() {
 
   const String base = getUpdateBaseUrl();
 
+  // Everything below blocks on the network, including the manifest fetch.
+  WatchdogPause wdtPause;
+
   // 1. Fetch + parse the manifest
-  HTTPClient http;
-  WiFiClientSecure* secureClient;
-  int code = beginGet(http, secureClient, base + "/manifest.json");
-  if (code != HTTP_CODE_OK) {
-    DEBUG_PRINTF("[UPD] manifest GET -> %d\n", code);
-    endGet(http, secureClient);
-    sendJsonError(502, "Failed to fetch manifest");
-    return;
+  String body;
+  {
+    std::unique_ptr<WiFiClientSecure> tls;
+    HTTPClient http;
+    int code = beginGet(http, tls, base + "/manifest.json");
+    if (code != HTTP_CODE_OK) {
+      DEBUG_PRINTF("[UPD] manifest GET -> %d\n", code);
+      http.end();
+      sendJsonError(502, "Failed to fetch manifest");
+      return;
+    }
+    body = http.getString();
+    http.end();
   }
-  String body = http.getString();
-  endGet(http, secureClient);
 
   JsonDocument doc;
   if (deserializeJson(doc, body)) {
@@ -178,9 +188,6 @@ void handleSystemUpdate() {
     return;
   }
 
-  // Long blocking operation from here — disable the task watchdog
-  esp_task_wdt_delete(NULL);
-
   // 3. Refresh the webapp file-by-file (root-level config is left untouched)
   removeDirRecursive("/webapp");
   for (JsonVariant v : doc["webapp"].as<JsonArray>()) {
@@ -189,7 +196,6 @@ void handleSystemUpdate() {
     String relPath = rel;
     if (relPath.startsWith("/")) relPath = relPath.substring(1);
     if (!downloadToFile(base + "/webapp/" + relPath, String("/webapp/") + relPath)) {
-      esp_task_wdt_add(NULL);
       sendJsonError(502, "Webapp download failed");
       return;
     }
@@ -197,7 +203,6 @@ void handleSystemUpdate() {
 
   // 4. Flash firmware last (reboots on success)
   if (!downloadFirmware(base + "/" + fwPath)) {
-    esp_task_wdt_add(NULL);
     sendJsonError(502, "Firmware update failed");
     return;
   }

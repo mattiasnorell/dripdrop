@@ -15,6 +15,7 @@
 #include "display.h"
 #include <HTTPClient.h>
 #include <WiFiClientSecure.h>
+#include <memory>
 #if defined(ESP32)
 #include <esp_task_wdt.h>
 #endif
@@ -99,17 +100,13 @@ void ScenarioManager::executeActions(const JsonArray &actions, time_t now)
         DEBUG_SCENARIO("callUrl queue full, dropping request\n");
         continue;
       }
+      // Field lengths are bounded by validate() (on add/update and on load),
+      // so the strings are copied as-is.
       CallUrlRequest &req = _callUrlQueue[_callUrlCount++];
-      const char *url = action[SKey::URL] | "";
-      const char *method = action[SKey::METHOD] | SVal::GET;
-      const char *headers = action[SKey::HEADERS] | "";
-      const char *body = action[SKey::BODY] | "";
-      req.url.reserve(CALL_URL_MAX_URL_LEN);
-      req.url = url;
-      req.url = req.url.substring(0, CALL_URL_MAX_URL_LEN);
-      req.method = method;
-      req.headers = String(headers).substring(0, CALL_URL_MAX_HEADERS_LEN);
-      req.body = String(body).substring(0, CALL_URL_MAX_BODY_LEN);
+      req.url = action[SKey::URL] | "";
+      req.method = action[SKey::METHOD] | SVal::GET;
+      req.headers = action[SKey::HEADERS] | "";
+      req.body = action[SKey::BODY] | "";
     }
     else if (strcmp(type, SVal::DRIVER) == 0)
     {
@@ -187,13 +184,13 @@ static void applyParsedHeaders(HTTPClient &http, const String &raw)
 // Issue the configured request on an already-begun HTTPClient and return the code.
 static int performCallUrl(HTTPClient &http, const CallUrlRequest &req)
 {
+  http.setConnectTimeout(CALL_URL_CONNECT_TIMEOUT_MS);
   http.setTimeout(CALL_URL_TIMEOUT_MS);
   applyParsedHeaders(http, req.headers);
 
   if (req.method == SVal::POST)
   {
-    http.addHeader("Content-Length", String(req.body.length()));
-    return http.POST(req.body);
+    return http.POST(req.body); // HTTPClient sets Content-Length itself
   }
   return http.GET();
 }
@@ -201,25 +198,25 @@ static int performCallUrl(HTTPClient &http, const CallUrlRequest &req)
 static void executeCallUrl(const CallUrlRequest &req)
 {
   unsigned long t0 = millis();
+  // Declared before `http` so it is destroyed after it.
+  std::unique_ptr<WiFiClientSecure> tls;
   HTTPClient http;
-  int code;
 
   if (req.url.startsWith("https://"))
   {
-    // HTTPS: cert verification skipped — standard for embedded devices
-    WiFiClientSecure *secureClient = new WiFiClientSecure;
-    secureClient->setInsecure();
-    http.begin(*secureClient, req.url);
-    code = performCallUrl(http, req);
-    http.end();
-    delete secureClient;
+    // HTTPS: cert verification skipped — standard for embedded devices.
+    // The handshake timeout defaults to 120 s, far past the watchdog.
+    tls.reset(new WiFiClientSecure);
+    tls->setInsecure();
+    tls->setHandshakeTimeout(CALL_URL_HANDSHAKE_TIMEOUT_SEC);
+    http.begin(*tls, req.url);
   }
   else
   {
     http.begin(req.url);
-    code = performCallUrl(http, req);
-    http.end();
   }
+  int code = performCallUrl(http, req);
+  http.end();
 
   DEBUG_SCENARIO("callUrl %s → %d (%lums)\n", req.url.c_str(), code, millis() - t0);
 }
@@ -235,6 +232,7 @@ void ScenarioManager::drainCallUrlQueue()
     esp_task_wdt_reset();
 #endif
     executeCallUrl(_callUrlQueue[i]);
+    _callUrlQueue[i] = CallUrlRequest{}; // release the String buffers
   }
   _callUrlCount = 0;
 }
