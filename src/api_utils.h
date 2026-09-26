@@ -36,6 +36,9 @@ void sendCorsHeaders();
 // itself (400 missing/invalid, 413 too large) and returns false.
 bool parseJsonBody(JsonDocument& doc, size_t maxLen = MAX_JSON_BODY_LEN);
 bool checkApiAuth();
+// Same check without sending a response — for upload callbacks, which run once
+// per chunk; the request's completion handler reports the auth error once.
+bool isApiAuthorized();
 SystemStatus getSystemStatus();
 
 // Shared LittleFS helpers (implemented in handlers_fs.cpp)

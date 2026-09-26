@@ -109,15 +109,18 @@ void handleFsList() {
 }
 
 void handleFsUpload() {
-  if (!checkApiAuth()) return;
+  if (!isApiAuthorized()) return;
 
   HTTPUpload& upload = server.upload();
 
-  String path = server.arg("path");
-  if (path.isEmpty()) path = "/" + upload.filename;
-  if (!path.startsWith("/")) path = "/" + path;
+  // Resolved once at UPLOAD_FILE_START; this callback runs for every chunk.
+  static String path;
 
   if (upload.status == UPLOAD_FILE_START) {
+    path = server.arg("path");
+    if (path.isEmpty()) path = "/" + upload.filename;
+    if (!path.startsWith("/")) path = "/" + path;
+
     String dir = path.substring(0, path.lastIndexOf('/'));
     if (dir.length() > 1) mkdirRecursive(dir);
     if (LittleFS.exists(path)) LittleFS.remove(path);
@@ -130,5 +133,14 @@ void handleFsUpload() {
       fsUploadFile.close();
       DEBUG_PRINTF("[FS] Upload done: %s (%u bytes)\n", path.c_str(), upload.totalSize);
     }
+    path = String();
+  } else if (upload.status == UPLOAD_FILE_ABORTED) {
+    // Don't leave a truncated file behind.
+    if (fsUploadFile) {
+      fsUploadFile.close();
+      LittleFS.remove(path);
+    }
+    DEBUG_PRINTF("[FS] Upload aborted: %s\n", path.c_str());
+    path = String();
   }
 }

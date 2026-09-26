@@ -78,6 +78,14 @@ bool checkApiAuth() {
   return true;
 }
 
+bool isApiAuthorized() {
+#if API_AUTH_ENABLED
+  return server.hasHeader(API_KEY_HEADER) && server.header(API_KEY_HEADER) == API_KEY;
+#else
+  return true;
+#endif
+}
+
 SystemStatus getSystemStatus() {
   SystemStatus status;
   status.uptime = millis();

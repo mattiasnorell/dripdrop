@@ -29,7 +29,7 @@ void handleOtaUploadComplete() {
 }
 
 void handleOtaUpload() {
-  if (!checkApiAuth()) return;
+  if (!isApiAuthorized()) return;
 
   HTTPUpload& upload = server.upload();
 
@@ -49,6 +49,11 @@ void handleOtaUpload() {
     } else {
       DEBUG_PRINTF("[OTA] end failed: %s\n", Update.errorString());
     }
+  } else if (upload.status == UPLOAD_FILE_ABORTED) {
+    // Client went away mid-upload; the completion handler will not run.
+    DEBUG_PRINTLN(F("[OTA] Firmware upload aborted"));
+    Update.abort();
+    esp_task_wdt_add(NULL);
   }
 }
 
@@ -70,7 +75,7 @@ void handleOtaFsUploadComplete() {
 }
 
 void handleOtaFsUpload() {
-  if (!checkApiAuth()) return;
+  if (!isApiAuthorized()) return;
 
   HTTPUpload& upload = server.upload();
 
@@ -91,5 +96,11 @@ void handleOtaFsUpload() {
     } else {
       DEBUG_PRINTF("[OTA] FS end failed: %s\n", Update.errorString());
     }
+  } else if (upload.status == UPLOAD_FILE_ABORTED) {
+    // Client went away mid-upload; the completion handler will not run.
+    DEBUG_PRINTLN(F("[OTA] FS upload aborted"));
+    Update.abort();
+    LittleFS.begin(true);   // remount so the device stays usable
+    esp_task_wdt_add(NULL);
   }
 }
