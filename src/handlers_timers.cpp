@@ -50,10 +50,7 @@ void handleTimerPost() {
   }
 
   JsonDocument doc;
-  if (!parseJsonBody(doc)) {
-    sendJsonError(400, "Invalid JSON");
-    return;
-  }
+  if (!parseJsonBody(doc)) return;
 
   if (!doc["duration"].is<int>()) {
     sendJsonError(400, "Missing duration");

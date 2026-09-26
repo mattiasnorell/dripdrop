@@ -43,10 +43,7 @@ void handleConfigImport() {
   if (!checkApiAuth()) return;
 
   JsonDocument doc;
-  if (!parseJsonBody(doc)) {
-    sendJsonError(400, "Invalid JSON");
-    return;
-  }
+  if (!parseJsonBody(doc, MAX_CONFIG_IMPORT_BODY_LEN)) return;
 
   struct { const char* key; const char* path; } files[] = {
     {"settings",   SETTINGS_FILE},

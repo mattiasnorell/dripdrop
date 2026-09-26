@@ -100,6 +100,11 @@ constexpr uint16_t MQTT_BUFFER_SIZE = 512;
 // Header name for API key
 constexpr const char* API_KEY_HEADER = "X-API-Key";
 
+// Largest JSON request body parseJsonBody() accepts (413 above this).
+// /config/import carries every config file at once, so it gets more room.
+constexpr size_t MAX_JSON_BODY_LEN        = 8192;
+constexpr size_t MAX_CONFIG_IMPORT_BODY_LEN = 32768;
+
 // =============================================================================
 // NTP Time Configuration
 // =============================================================================
@@ -157,11 +162,25 @@ constexpr uint32_t MAX_TIMER_DURATION_SEC = 86400;
 // Maximum scenario action duration in seconds (default: 4 hours)
 constexpr uint16_t MAX_SCENARIO_DURATION_SEC = 14400;
 
+// Per-scenario structure limits (enforced by validate() on add/update/load)
+constexpr uint8_t  SCENARIO_MAX_CONDITIONS  = 8;
+constexpr uint8_t  SCENARIO_MAX_ACTIONS     = 8;
+constexpr uint16_t SCENARIO_MAX_NAME_LEN    = 64;
+constexpr uint16_t SCENARIO_MAX_ROW_LEN     = 32;  // display rows (LCD shows 20)
+constexpr uint16_t SCENARIO_MAX_UID_LEN     = 32;
+
+// Upper bound on the serialized size of all scenarios together. The whole set
+// lives in RAM (ScenarioManager::_doc), so this caps its heap footprint.
+constexpr size_t   SCENARIOS_MAX_JSON_BYTES = 16384;
+
 // callUrl action limits
 constexpr uint8_t  CALL_URL_QUEUE_SIZE      = 4;
-// Kept well under WATCHDOG_TIMEOUT_MS so a single slow/unreachable host can't
-// trip the task watchdog; drainCallUrlQueue() also pets the watchdog per request.
-constexpr uint32_t CALL_URL_TIMEOUT_MS      = 4000;
+// connect + handshake + read are kept under WATCHDOG_TIMEOUT_MS so a single
+// slow/unreachable host can't trip the task watchdog; drainCallUrlQueue() also
+// pets the watchdog per request. (DNS resolution is not covered by these.)
+constexpr uint32_t CALL_URL_CONNECT_TIMEOUT_MS   = 2000;
+constexpr uint32_t CALL_URL_HANDSHAKE_TIMEOUT_SEC = 3;
+constexpr uint32_t CALL_URL_TIMEOUT_MS      = 2500;
 constexpr uint16_t CALL_URL_MAX_URL_LEN     = 256;
 constexpr uint16_t CALL_URL_MAX_HEADERS_LEN = 512;
 constexpr uint16_t CALL_URL_MAX_BODY_LEN    = 512;

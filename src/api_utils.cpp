@@ -34,15 +34,26 @@ void sendCorsHeaders() {
   server.sendHeader("Access-Control-Max-Age", "600");
 }
 
-bool parseJsonBody(JsonDocument& doc) {
+bool parseJsonBody(JsonDocument& doc, size_t maxLen) {
   if (!server.hasArg("plain")) {
     DEBUG_API("No request body\n");
+    sendJsonError(400, "Missing request body");
     return false;
   }
 
-  DeserializationError error = deserializeJson(doc, server.arg("plain"));
+  // Reject oversized bodies before parsing: ArduinoJson's pool grows to fit
+  // whatever it is given, and the parsed copy is larger than the text.
+  const String body = server.arg("plain");
+  if (body.length() > maxLen) {
+    DEBUG_API("Request body too large (%u bytes)\n", (unsigned)body.length());
+    sendJsonError(413, "Request body too large");
+    return false;
+  }
+
+  DeserializationError error = deserializeJson(doc, body);
   if (error) {
     DEBUG_API("JSON parse error: %s\n", error.c_str());
+    sendJsonError(400, "Invalid JSON");
     return false;
   }
 

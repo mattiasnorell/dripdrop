@@ -74,10 +74,7 @@ void handleSystemTimePost() {
   if (!checkApiAuth()) return;
 
   JsonDocument doc;
-  if (!parseJsonBody(doc)) {
-    sendJsonError(400, "Invalid JSON body");
-    return;
-  }
+  if (!parseJsonBody(doc)) return;
 
   if (!doc["unixTime"].is<long>()) {
     sendJsonError(400, "unixTime (integer) is required");
@@ -128,10 +125,7 @@ void handleSystemNamePost() {
   if (!checkApiAuth()) return;
 
   JsonDocument doc;
-  if (!parseJsonBody(doc)) {
-    sendJsonError(400, "Invalid JSON");
-    return;
-  }
+  if (!parseJsonBody(doc)) return;
 
   if (!doc["name"].is<const char*>() || strlen(doc["name"].as<const char*>()) == 0) {
     sendJsonError(400, "name (string) is required");
@@ -184,10 +178,7 @@ void handleSystemWifiPost() {
   if (!checkApiAuth()) return;
 
   JsonDocument doc;
-  if (!parseJsonBody(doc)) {
-    sendJsonError(400, "Invalid JSON");
-    return;
-  }
+  if (!parseJsonBody(doc)) return;
 
   if (!doc["ssid"].is<const char*>() || strlen(doc["ssid"].as<const char*>()) == 0) {
     sendJsonError(400, "ssid (string) is required");
@@ -214,10 +205,7 @@ void handleSystemMqttPost() {
   if (!checkApiAuth()) return;
 
   JsonDocument doc;
-  if (!parseJsonBody(doc)) {
-    sendJsonError(400, "Invalid JSON");
-    return;
-  }
+  if (!parseJsonBody(doc)) return;
 
   if (doc["enabled"].is<bool>()) {
     Mqtt.setEnabled(doc["enabled"].as<bool>());

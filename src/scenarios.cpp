@@ -96,11 +96,23 @@ void ScenarioManager::maybeSave(unsigned long now)
 // CRUD Operations
 // =============================================================================
 
+// True if `v` is a string longer than maxLen. Non-strings/absent pass (their
+// type is checked separately where it matters).
+static bool tooLong(JsonVariantConst v, size_t maxLen)
+{
+  const char *s = v.as<const char *>();
+  return s && strlen(s) > maxLen;
+}
+
 const char *ScenarioManager::validate(const JsonObject &input) const
 {
   if (!input[SKey::NAME].is<const char *>())
   {
     return "Missing or invalid 'name'";
+  }
+  if (tooLong(input[SKey::NAME], SCENARIO_MAX_NAME_LEN))
+  {
+    return "'name' is too long";
   }
 
   if (!input[SKey::CONDITIONS].is<JsonArray>())
@@ -112,6 +124,10 @@ const char *ScenarioManager::validate(const JsonObject &input) const
   if (conditions.size() == 0)
   {
     return "At least one condition is required";
+  }
+  if (conditions.size() > SCENARIO_MAX_CONDITIONS)
+  {
+    return "Too many conditions";
   }
 
   for (JsonObject cond : conditions)
@@ -167,6 +183,10 @@ const char *ScenarioManager::validate(const JsonObject &input) const
       {
         return "sensorValue condition requires 'sensorId'";
       }
+      if (tooLong(cond[SKey::SENSOR_ID], SCENARIO_MAX_UID_LEN))
+      {
+        return "sensorValue 'sensorId' is too long";
+      }
       const char *op = cond[SKey::OPERATOR];
       if (!op || (strcmp(op, SVal::OP_GT) != 0 && strcmp(op, SVal::OP_LT) != 0 && strcmp(op, SVal::OP_EQ) != 0))
       {
@@ -192,6 +212,10 @@ const char *ScenarioManager::validate(const JsonObject &input) const
   if (actions.size() == 0)
   {
     return "At least one action is required";
+  }
+  if (actions.size() > SCENARIO_MAX_ACTIONS)
+  {
+    return "Too many actions";
   }
 
   for (JsonObject action : actions)
@@ -233,6 +257,10 @@ const char *ScenarioManager::validate(const JsonObject &input) const
       {
         return "driver action requires 'uid'";
       }
+      if (tooLong(action[SKey::UID], SCENARIO_MAX_UID_LEN))
+      {
+        return "driver action 'uid' is too long";
+      }
       if (!action[SKey::CMD].is<int>())
       {
         return "driver action requires 'cmd'";
@@ -254,12 +282,31 @@ const char *ScenarioManager::validate(const JsonObject &input) const
       {
         return "callUrl action requires 'method' (GET or POST)";
       }
+      if (strlen(url) > CALL_URL_MAX_URL_LEN)
+      {
+        return "callUrl 'url' is too long";
+      }
+      if (tooLong(action[SKey::HEADERS], CALL_URL_MAX_HEADERS_LEN))
+      {
+        return "callUrl 'headers' is too long";
+      }
+      if (tooLong(action[SKey::BODY], CALL_URL_MAX_BODY_LEN))
+      {
+        return "callUrl 'body' is too long";
+      }
     }
     else if (strcmp(type, SVal::DISPLAY_ACT) == 0)
     {
       if (!action[SKey::TIMEOUT].is<int>() || action[SKey::TIMEOUT].as<int>() < 0)
       {
         return "display action requires non-negative 'timeout'";
+      }
+      if (tooLong(action[SKey::ROW0], SCENARIO_MAX_ROW_LEN) ||
+          tooLong(action[SKey::ROW1], SCENARIO_MAX_ROW_LEN) ||
+          tooLong(action[SKey::ROW2], SCENARIO_MAX_ROW_LEN) ||
+          tooLong(action[SKey::ROW3], SCENARIO_MAX_ROW_LEN))
+      {
+        return "display action row text is too long";
       }
     }
     else
@@ -331,6 +378,11 @@ const char *ScenarioManager::add(const JsonObject &input, String &outId)
   if (err)
     return err;
 
+  if (measureJson(_doc) + measureJson(input) > SCENARIOS_MAX_JSON_BYTES)
+  {
+    return "Scenario storage is full";
+  }
+
   uint16_t id = nextId();
   outId = String(id);
 
@@ -365,6 +417,11 @@ const char *ScenarioManager::update(const char *id, const JsonObject &input)
 
   JsonArray arr = _doc.as<JsonArray>();
   JsonObject scenario = arr[idx];
+
+  if (measureJson(_doc) - measureJson(scenario) + measureJson(input) > SCENARIOS_MAX_JSON_BYTES)
+  {
+    return "Scenario storage is full";
+  }
 
   scenario[SKey::NAME] = input[SKey::NAME];
   scenario[SKey::CONDITIONS] = input[SKey::CONDITIONS];

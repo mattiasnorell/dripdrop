@@ -23,10 +23,7 @@ void handleScenarioAdd() {
   if (!checkApiAuth()) return;
 
   JsonDocument doc;
-  if (!parseJsonBody(doc)) {
-    sendJsonError(400, "Invalid JSON");
-    return;
-  }
+  if (!parseJsonBody(doc)) return;
 
   JsonObject input = doc.as<JsonObject>();
   String newId;
@@ -57,10 +54,7 @@ void handleScenarioUpdate() {
   String id = server.pathArg(0);
 
   JsonDocument doc;
-  if (!parseJsonBody(doc)) {
-    sendJsonError(400, "Invalid JSON");
-    return;
-  }
+  if (!parseJsonBody(doc)) return;
 
   JsonObject input = doc.as<JsonObject>();
   const char* err = Scenarios.update(id.c_str(), input);

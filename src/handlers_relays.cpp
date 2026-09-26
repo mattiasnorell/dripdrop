@@ -85,10 +85,7 @@ void handleRelayUpdate() {
   }
 
   JsonDocument doc;
-  if (deserializeJson(doc, server.arg("plain")) != DeserializationError::Ok) {
-    sendJsonError(400, "Invalid JSON");
-    return;
-  }
+  if (!parseJsonBody(doc)) return;
 
   if (doc["customName"].is<const char*>() || doc["customName"].isNull()) {
     if (doc["customName"].isNull() || doc["customName"].as<const char*>()[0] == '\0') {

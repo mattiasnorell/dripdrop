@@ -1118,6 +1118,108 @@ void test_reenabling_scenario_fires_on_next_edge(void) {
 // Main
 // =============================================================================
 
+// =============================================================================
+// Size limit tests
+// =============================================================================
+
+void test_validate_name_too_long(void) {
+  JsonDocument doc;
+  buildValidScenario(doc);
+  doc["name"] = std::string(SCENARIO_MAX_NAME_LEN + 1, 'n').c_str();
+  String id;
+  const char* err = Scenarios.add(doc.as<JsonObject>(), id);
+  TEST_ASSERT_EQUAL_STRING("'name' is too long", err);
+}
+
+void test_validate_too_many_conditions(void) {
+  JsonDocument doc;
+  buildValidScenario(doc);
+  JsonArray conds = doc["conditions"];
+  for (int i = 0; i < SCENARIO_MAX_CONDITIONS; i++) {
+    JsonObject c = conds.add<JsonObject>();
+    c["type"] = "time"; c["hour"] = 6; c["minute"] = 30;
+  }
+  String id;
+  const char* err = Scenarios.add(doc.as<JsonObject>(), id);
+  TEST_ASSERT_EQUAL_STRING("Too many conditions", err);
+}
+
+void test_validate_too_many_actions(void) {
+  JsonDocument doc;
+  buildValidScenario(doc);
+  JsonArray acts = doc["actions"];
+  for (int i = 0; i < SCENARIO_MAX_ACTIONS; i++) {
+    JsonObject a = acts.add<JsonObject>();
+    a["type"] = "relay"; a["relayId"] = 1; a["state"] = "off";
+  }
+  String id;
+  const char* err = Scenarios.add(doc.as<JsonObject>(), id);
+  TEST_ASSERT_EQUAL_STRING("Too many actions", err);
+}
+
+static void addCallUrlAction(JsonArray acts, size_t bodyLen) {
+  JsonObject a = acts.add<JsonObject>();
+  a["type"] = "callUrl";
+  a["url"] = "http://example.com/hook";
+  a["method"] = "POST";
+  a["body"] = std::string(bodyLen, 'b').c_str();
+}
+
+void test_validate_callurl_body_too_long(void) {
+  JsonDocument doc;
+  buildValidScenario(doc);
+  addCallUrlAction(doc["actions"], CALL_URL_MAX_BODY_LEN + 1);
+  String id;
+  const char* err = Scenarios.add(doc.as<JsonObject>(), id);
+  TEST_ASSERT_EQUAL_STRING("callUrl 'body' is too long", err);
+}
+
+void test_validate_callurl_url_too_long(void) {
+  JsonDocument doc;
+  buildValidScenario(doc);
+  JsonObject a = doc["actions"].as<JsonArray>().add<JsonObject>();
+  a["type"] = "callUrl";
+  a["method"] = "GET";
+  a["url"] = ("http://" + std::string(CALL_URL_MAX_URL_LEN, 'u')).c_str();
+  String id;
+  const char* err = Scenarios.add(doc.as<JsonObject>(), id);
+  TEST_ASSERT_EQUAL_STRING("callUrl 'url' is too long", err);
+}
+
+void test_total_storage_limit(void) {
+  // Each scenario is ~(SCENARIO_MAX_ACTIONS - 1) * CALL_URL_MAX_BODY_LEN bytes;
+  // keep adding until the SCENARIOS_MAX_JSON_BYTES budget rejects one.
+  const char* err = nullptr;
+  int added = 0;
+  for (int i = 0; i < MAX_SCENARIOS && !err; i++) {
+    JsonDocument doc;
+    buildValidScenario(doc);
+    for (int j = 0; j < SCENARIO_MAX_ACTIONS - 1; j++) {
+      addCallUrlAction(doc["actions"], CALL_URL_MAX_BODY_LEN);
+    }
+    String id;
+    err = Scenarios.add(doc.as<JsonObject>(), id);
+    if (!err) added++;
+  }
+  TEST_ASSERT_EQUAL_STRING("Scenario storage is full", err);
+  TEST_ASSERT_TRUE(added >= 1);
+  TEST_ASSERT_TRUE(added < MAX_SCENARIOS);
+}
+
+void test_update_within_storage_limit_succeeds(void) {
+  // With storage nearly full, replacing a scenario with one of the same size
+  // must succeed: the old copy is not counted against the budget.
+  JsonDocument doc;
+  buildValidScenario(doc);
+  for (int j = 0; j < SCENARIO_MAX_ACTIONS - 1; j++) {
+    addCallUrlAction(doc["actions"], CALL_URL_MAX_BODY_LEN);
+  }
+  String firstId, id;
+  TEST_ASSERT_NULL(Scenarios.add(doc.as<JsonObject>(), firstId));
+  while (Scenarios.add(doc.as<JsonObject>(), id) == nullptr) {}
+  TEST_ASSERT_NULL(Scenarios.update(firstId.c_str(), doc.as<JsonObject>()));
+}
+
 int main() {
   UNITY_BEGIN();
 
@@ -1186,6 +1288,15 @@ int main() {
   // Serialize
   RUN_TEST(test_serialize_includes_lastrun_null);
   RUN_TEST(test_serialize_includes_lastrun_after_fire);
+
+  // Size limits
+  RUN_TEST(test_validate_name_too_long);
+  RUN_TEST(test_validate_too_many_conditions);
+  RUN_TEST(test_validate_too_many_actions);
+  RUN_TEST(test_validate_callurl_body_too_long);
+  RUN_TEST(test_validate_callurl_url_too_long);
+  RUN_TEST(test_total_storage_limit);
+  RUN_TEST(test_update_within_storage_limit_succeeds);
 
   return UNITY_END();
 }

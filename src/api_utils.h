@@ -12,6 +12,7 @@
 #include <ArduinoJson.h>
 #include <atomic>
 #include "types.h"
+#include "config.h"
 
 // Global WebServer instance (defined in dripdrop.cpp)
 extern WebServer server;
@@ -31,7 +32,9 @@ void saveSettings();
 void sendJsonResponse(int code, const char* message);
 void sendJsonError(int code, const char* error);
 void sendCorsHeaders();
-bool parseJsonBody(JsonDocument& doc);
+// Parses the request body into doc. On failure it sends the error response
+// itself (400 missing/invalid, 413 too large) and returns false.
+bool parseJsonBody(JsonDocument& doc, size_t maxLen = MAX_JSON_BODY_LEN);
 bool checkApiAuth();
 SystemStatus getSystemStatus();
 

@@ -58,10 +58,7 @@ void handleModuleUpdate() {
   String uid = server.pathArg(0);
 
   JsonDocument doc;
-  if (deserializeJson(doc, server.arg("plain")) != DeserializationError::Ok) {
-    sendJsonError(400, "Invalid JSON");
-    return;
-  }
+  if (!parseJsonBody(doc)) return;
 
   bool updated = false;
 
@@ -112,10 +109,7 @@ void handleModuleCommand() {
   }
 
   JsonDocument doc;
-  if (deserializeJson(doc, server.arg("plain")) != DeserializationError::Ok) {
-    sendJsonError(400, "Invalid JSON");
-    return;
-  }
+  if (!parseJsonBody(doc)) return;
 
   if (!doc["cmd"].is<int>()) {
     sendJsonError(400, "Missing 'cmd'");
