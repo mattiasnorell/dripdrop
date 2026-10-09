@@ -36,7 +36,7 @@ const char APP_HTML[] PROGMEM = R"=====(
 <body>
     <h1>DripDrop</h1>
     <p class="sub" id="subtitle"></p>
-    <div id="wifi-form" style="display:none">
+    <div id="wifi-form">
         <label for="ssid">Wi-Fi Network (SSID)</label>
         <input id="ssid" type="text" placeholder="Network name" autocomplete="off">
         <label for="password">Password</label>
@@ -45,7 +45,7 @@ const char APP_HTML[] PROGMEM = R"=====(
         <div id="msg" class="msg" style="display:none"></div>
     </div>
     <script>
-        fetch('/system/status')
+        fetch('/api/v1/system/status')
             .then(function(r){ return r.json(); })
             .then(function(s){
                 if (s.apMode) {
@@ -67,7 +67,7 @@ const char APP_HTML[] PROGMEM = R"=====(
             btn.textContent = 'Connecting\u2026';
             msg.style.display = 'none';
 
-            fetch('/system/wifi', {
+            fetch('/api/v1/system/wifi', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ ssid: ssid, password: password })

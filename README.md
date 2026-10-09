@@ -14,8 +14,8 @@ An ESP32-based automated irrigation controller with WiFi connectivity, REST API,
 - MQTT pub/sub for telemetry, remote control, and event logging, with per-module publish opt-out
 - Optional 20×4 (LCD2004) I²C character display for local status
 - UDP device discovery so a control app finds the device without typing IP addresses
-- NTP time synchronization with DST support
-- OTA firmware updates via web interface, plus self-update from a hosted release manifest
+- NTP time synchronization with automatic DST switching (POSIX timezone rules)
+- OTA firmware updates via web interface, plus self-update from a signed, hash-pinned release manifest
 - Config backup and restore (export/import all settings as one JSON bundle)
 - WiFi provisioning over the API
 - mDNS discovery (access via `dripdrop.local`)
@@ -217,9 +217,8 @@ Edit `src/config.h` or create `src/config_local.h` (recommended — gitignored) 
 #define WIFI_SSID "your-network"
 #define WIFI_PASSWORD "your-password"
 
-// Timezone (seconds from UTC)
-#define TIMEZONE_OFFSET_SEC 3600   // UTC+1
-#define DST_OFFSET_SEC 3600        // Daylight saving offset
+// Timezone as a POSIX TZ string (offset + DST rules)
+#define TIMEZONE_POSIX "CET-1CEST,M3.5.0,M10.5.0/3"   // Central Europe
 
 // Optional: Enable API authentication
 #define API_AUTH_ENABLED true
@@ -234,8 +233,7 @@ Edit `src/config.h` or create `src/config_local.h` (recommended — gitignored) 
 | `WIFI_PASSWORD` | `"..."` | WiFi password |
 | `AP_SSID` | `"DripDrop"` | Access point name (fallback mode) |
 | `AP_PASSWORD` | `"dripdrop123"` | Access point password |
-| `TIMEZONE_OFFSET_SEC` | `3600` | Timezone offset from UTC in seconds |
-| `DST_OFFSET_SEC` | `3600` | Daylight saving time offset |
+| `TIMEZONE_POSIX` | `"CET-1CEST,M3.5.0,M10.5.0/3"` | POSIX TZ string; DST switches on the dates in the rule. Note the inverted sign (`CET-1` = UTC+1) |
 | `API_AUTH_ENABLED` | `false` | Enable API key authentication |
 | `API_KEY` | `"change-me..."` | API key for authentication |
 | `NUM_RELAYS` | `4` | Number of relays |
@@ -248,6 +246,7 @@ Edit `src/config.h` or create `src/config_local.h` (recommended — gitignored) 
 | `LCD_I2C_ADDR` | `0x27` | I²C address of the LCD backpack (`0x27` or `0x3F`) |
 | `DISPLAY_BACKLIGHT_TIMEOUT_SECS` | `0` | Backlight auto-off after N seconds (0 = always on) |
 | `UPDATE_BASE_URL` | GitHub releases | Base URL the device pulls `manifest.json`/`firmware.bin` from for self-update |
+| `UPDATE_PUBLIC_KEY_PEM` | `""` | ECDSA P-256 public key that release manifests must be signed with. Self-update is disabled while empty |
 | `DEBUG_ENABLED` | `1` | Enable serial debug output |
 
 ## API Reference
@@ -586,7 +585,7 @@ X-API-Key: your-api-key
 Three ways to update firmware:
 
 - **Full OTA via Make** — `make ota` (webapp + firmware), or the individual targets for partial updates.
-- **Self-update from a release manifest** — `POST /system/update`. The device fetches `manifest.json` from `UPDATE_BASE_URL` and flashes only if the manifest advertises a strictly newer version. Returns `{"status": "up-to-date"}` when already current.
+- **Self-update from a release manifest** — `POST /system/update`. The device fetches `manifest.json` and `manifest.json.sig` from `UPDATE_BASE_URL`, verifies the signature against `UPDATE_PUBLIC_KEY_PEM`, and flashes only if the manifest advertises a strictly newer version. Every downloaded file must match the SHA-256 pinned in the manifest; the new webapp is staged in `/webapp.new` and only replaces `/webapp` once the firmware has flashed. Returns `{"status": "up-to-date"}` when already current, and `501` if no signing key is compiled in.
 - **Scripted/manual curl** — direct binary upload:
 
 ```bash
@@ -596,6 +595,26 @@ curl -X POST http://dripdrop.local/ota/upload -F "firmware=@build/firmware.bin"
 # Full LittleFS image (overwrites everything including config — use with care)
 curl -X POST http://dripdrop.local/ota/upload-fs -F "fs=@build/littlefs.bin"
 ```
+
+#### Signing releases for self-update
+
+```bash
+tools/sign_release.py keygen   # once: creates ~/.dripdrop/update-signing-key.pem and prints
+                               # the UPDATE_PUBLIC_KEY_PEM define to paste into config.h
+make build
+tools/sign_release.py sign     # writes build/manifest.json + build/manifest.json.sig
+```
+
+Upload `firmware.bin`, `webapp/`, `manifest.json` and `manifest.json.sig` to the release. Manifest format:
+
+```json
+{
+  "firmware": { "version": "4.8.0", "path": "firmware.bin", "sha256": "<hex>" },
+  "webapp": [ { "path": "index.html", "sha256": "<hex>" } ]
+}
+```
+
+Keep the private key out of the repo and backed up — whoever holds it can update every device.
 
 ## Device Discovery
 

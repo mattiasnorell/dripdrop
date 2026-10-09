@@ -111,14 +111,13 @@ constexpr size_t MAX_CONFIG_IMPORT_BODY_LEN = 32768;
 constexpr const char* NTP_SERVER_PRIMARY = "pool.ntp.org";
 constexpr const char* NTP_SERVER_SECONDARY = "time.nist.gov";
 
-// Timezone offset from UTC in seconds (e.g., CET = 3600, CEST = 7200)
-#ifndef TIMEZONE_OFFSET_SEC
-  #define TIMEZONE_OFFSET_SEC 3600  // UTC+1 (Central European Time)
-#endif
-
-// Daylight saving time offset in seconds (usually 3600 for 1 hour)
-#ifndef DST_OFFSET_SEC
-  #define DST_OFFSET_SEC 3600
+// POSIX TZ string: standard offset plus the DST switch rules, so the clock
+// moves between winter and summer time on the right dates. Note the inverted
+// sign (CET-1 means UTC+1). Default: Central European Time — last Sunday in
+// March 02:00 to last Sunday in October 03:00.
+// Examples: "GMT0BST,M3.5.0/1,M10.5.0" (UK), "EST5EDT,M3.2.0,M11.1.0" (US East)
+#ifndef TIMEZONE_POSIX
+  #define TIMEZONE_POSIX "CET-1CEST,M3.5.0,M10.5.0/3"
 #endif
 
 // =============================================================================

@@ -259,7 +259,10 @@ static time_t buildTimestamp() {
 }
 
 void setupNtp() {
-  configTime(TIMEZONE_OFFSET_SEC, DST_OFFSET_SEC, NTP_SERVER_PRIMARY, NTP_SERVER_SECONDARY);
+  // configTzTime (not configTime) so DST follows the calendar instead of
+  // being applied as a fixed offset all year. It sets TZ before the mktime()
+  // in buildTimestamp() below, so the fallback is interpreted as local time.
+  configTzTime(TIMEZONE_POSIX, NTP_SERVER_PRIMARY, NTP_SERVER_SECONDARY);
 
   // Set clock to compile-time as fallback so scenarios run even without NTP.
   // The SNTP client will silently overwrite this with real time once it syncs.

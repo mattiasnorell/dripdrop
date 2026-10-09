@@ -21,9 +21,12 @@ void RelayController::begin() {
     _relays[i].isOn = false;
     _relays[i].customName[0] = '\0';
 
+    // Latch the "off" level before enabling the output driver. pinMode first
+    // would drive the pin LOW for a moment, which briefly energises an
+    // active-LOW relay (and opens its valve) on every boot.
+    writeHardware(i, false);
     pinMode(_relays[i].pin, OUTPUT);
-    writeHardware(i, false);  // Ensure all relays are off
-    
+
     DEBUG_RELAY("Relay %d initialized on pin %d\n", _relays[i].id, _relays[i].pin);
   }
 
