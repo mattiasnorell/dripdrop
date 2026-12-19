@@ -10,6 +10,14 @@
 #include <ctime>
 #include <climits>
 #include <string>
+#include <algorithm>
+using std::min;
+struct EspStub {
+  bool restarted = false;
+  uint32_t getFreeHeap() const { return 100000; }
+  void restart() { restarted = true; }
+};
+extern EspStub ESP;
 
 // Arduino type aliases (already in <cstdint> but some code expects them unqualified)
 using std::size_t;
@@ -39,10 +47,12 @@ public:
   bool operator!=(const String& other) const { return _str != other._str; }
   bool operator!=(const char* other) const { return _str != (other ? other : ""); }
   String operator+(const String& other) const { return String((_str + other._str).c_str()); }
+  friend String operator+(const char* left, const String& right) { return String(left) + right; }
   String& operator+=(const String& other) { _str += other._str; return *this; }
   operator const char*() const { return _str.c_str(); }
 
-  void reserve(size_t) {}
+  bool reserve(size_t n) { _str.reserve(n); return true; }
+  long toInt() const { return std::atol(c_str()); }
 
   String substring(int from) const {
     if (from < 0) from = 0;
@@ -93,14 +103,17 @@ struct SerialStub {
 extern SerialStub Serial;
 
 // Arduino functions
-inline unsigned long millis() {
-  static unsigned long ms = 0;
-  return ms++;
+inline uint32_t& stubMillis() {
+  static uint32_t ms = 0;
+  return ms;
 }
+inline unsigned long millis() { return stubMillis(); }
 
 inline void pinMode(uint8_t, uint8_t) {}
-inline void digitalWrite(uint8_t, uint8_t) {}
-inline uint8_t digitalRead(uint8_t) { return 0; }
+inline uint8_t* stubLevels() { static uint8_t pins[40] = {}; return pins; }
+inline void digitalWrite(uint8_t pin, uint8_t level) { stubLevels()[pin] = level; }
+inline uint8_t digitalRead(uint8_t pin) { return stubLevels()[pin]; }
 inline void delay(unsigned long) {}
+inline void yield() { ++stubMillis(); }
 
 #endif // ARDUINO_H_STUB

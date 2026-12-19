@@ -12,10 +12,7 @@
 #include <time.h>
 
 void handleRelayList() {
-  sendCorsHeaders();
-  if (!checkApiAuth()) return;
-
-  time_t now = time(nullptr);
+  uint32_t now = millis();
 
   JsonDocument doc;
   JsonArray arr = doc.to<JsonArray>();
@@ -37,25 +34,16 @@ void handleRelayList() {
     }
   }
 
-  String output;
-  serializeJson(doc, output);
-  server.send(200, "application/json", output);
+  sendJson(doc);
 }
 
 void handleRelayState() {
-  sendCorsHeaders();
-  if (!checkApiAuth()) return;
-
-  uint8_t relayId = server.pathArg(0).toInt();
+  uint8_t relayId;
+  if (!pathRelayId(relayId)) return;
   int8_t index = Relays.findByRelayId(relayId);
 
-  if (index < 0) {
-    sendJsonError(404, "Relay not found");
-    return;
-  }
-
   const Relay* relay = Relays.getRelay(index);
-  time_t now = time(nullptr);
+  uint32_t now = millis();
 
   JsonDocument doc;
   doc["relayId"] = relayId;
@@ -67,88 +55,83 @@ void handleRelayState() {
     doc["timerRemaining"] = Timers.getRemainingSeconds(relayId, now);
   }
 
-  String output;
-  serializeJson(doc, output);
-  server.send(200, "application/json", output);
+  sendJson(doc);
 }
 
 void handleRelayUpdate() {
-  sendCorsHeaders();
-  if (!checkApiAuth()) return;
-
-  uint8_t relayId = server.pathArg(0).toInt();
+  uint8_t relayId;
+  if (!pathRelayId(relayId)) return;
   int8_t index = Relays.findByRelayId(relayId);
 
-  if (index < 0) {
-    sendJsonError(404, "Relay not found");
-    return;
-  }
-
   JsonDocument doc;
-  if (deserializeJson(doc, server.arg("plain")) != DeserializationError::Ok) {
-    sendJsonError(400, "Invalid JSON");
+  if (!parseJsonBody(doc)) return;
+
+  JsonVariantConst name = doc["customName"];
+  if (name.isUnbound() || (!name.isNull() && !name.is<const char*>()) ||
+      strlen(name | "") > 31) {
+    sendJsonError(400, "Invalid relay name");
     return;
   }
-
-  if (doc["customName"].is<const char*>() || doc["customName"].isNull()) {
-    if (doc["customName"].isNull() || doc["customName"].as<const char*>()[0] == '\0') {
-      Relays.setCustomName(index, nullptr);
-    } else {
-      Relays.setCustomName(index, doc["customName"].as<const char*>());
-    }
+  if (!Relays.setCustomName(index, name | "")) {
+    sendJsonError(500, "Cannot save relay name");
+    return;
   }
-
   sendJsonResponse(200, "Relay updated");
 }
 
 void handleRelayOn() {
-  sendCorsHeaders();
-  if (!checkApiAuth()) return;
+  uint8_t relayId;
+  if (!pathRelayId(relayId)) return;
 
-  uint8_t relayId = server.pathArg(0).toInt();
-  int8_t index = Relays.findByRelayId(relayId);
-
-  if (index < 0) {
-    sendJsonError(404, "Relay not found");
+  if (!Timers.manualOn(relayId)) {
+    sendJsonError(500, "Cannot arm manual failsafe");
     return;
   }
-
-  Relays.setState(index, true, RelaySource::MANUAL);
-  Mqtt.publishRelayState(relayId);
-  char d[32];
-  snprintf(d, sizeof(d), "{\"relayId\":%d}", relayId);
-  Mqtt.publishEvent(LogLevel::INFO, LogEvent::RELAY_ON, d);
+  Mqtt.publishRelayEvent(LogEvent::RELAY_ON, relayId);
   sendJsonResponse(200, "ok");
 }
 
 void handleRelayOff() {
-  sendCorsHeaders();
-  if (!checkApiAuth()) return;
+  uint8_t relayId;
+  if (!pathRelayId(relayId)) return;
+  Timers.off(relayId);
+  Mqtt.publishRelayEvent(LogEvent::RELAY_OFF, relayId);
+  sendJsonResponse(200, "ok");
+}
 
-  uint8_t relayId = server.pathArg(0).toInt();
-  int8_t index = Relays.findByRelayId(relayId);
+// GET /system/relays — relay-wide settings
+void handleRelaySettingsGet() {
+  JsonDocument doc;
+  doc["manualMaxOnSeconds"] = Timers.getManualMaxOnSec();
 
-  if (index < 0) {
-    sendJsonError(404, "Relay not found");
+  sendJson(doc);
+}
+
+// POST /system/relays — {"manualMaxOnSeconds": N}, 0 = no limit
+void handleRelaySettingsPost() {
+  JsonDocument doc;
+  if (!parseJsonBody(doc)) return;
+
+  JsonVariant v = doc["manualMaxOnSeconds"];
+  if (!v.is<long>() || v.as<long>() < 0 || v.as<long>() > (long)MAX_TIMER_DURATION_SEC) {
+    char msg[80];
+    snprintf(msg, sizeof(msg), "manualMaxOnSeconds must be 0-%lu (0 = no limit)",
+             (unsigned long)MAX_TIMER_DURATION_SEC);
+    sendJsonError(400, msg);
     return;
   }
 
-  Timers.abort(relayId);
-  Relays.setState(index, false, RelaySource::NONE);
-  Mqtt.publishRelayState(relayId);
-  char d[32];
-  snprintf(d, sizeof(d), "{\"relayId\":%d}", relayId);
-  Mqtt.publishEvent(LogLevel::INFO, LogEvent::RELAY_OFF, d);
+  // Applies to the next manual ON; relays already on keep their timers.
+  JsonDocument next;
+  Settings.encode(next);
+  next["manualMaxOnSec"] = v;
+  if (!commitSettings(next)) return;
+  Timers.setManualMaxOnSec(Settings.manualMaxOnSec);
   sendJsonResponse(200, "ok");
 }
 
 void handleRelaysAllOff() {
-  sendCorsHeaders();
-  if (!checkApiAuth()) return;
-
-  Timers.abortAll();
-  Relays.allOff();
-  Mqtt.publishAllRelayStates();
+  Timers.allOff();
   Mqtt.publishEvent(LogLevel::INFO, LogEvent::RELAYS_ALL_OFF);
   sendJsonResponse(200, "ok");
 }

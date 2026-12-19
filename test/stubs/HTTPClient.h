@@ -11,6 +11,7 @@
 class HTTPClient {
 public:
   void setTimeout(uint32_t) {}
+  void setConnectTimeout(int32_t) {}
   void addHeader(const String&, const String&) {}
   bool begin(const String&) { return true; }
   template <class T>

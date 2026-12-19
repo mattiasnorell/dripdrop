@@ -1,46 +1,49 @@
 #!/usr/bin/env bash
 set -euo pipefail
+cd "$(dirname "$0")"
 
-# Load .env if present (same as Makefile's -include .env / export)
-if [ -f .env ]; then
-  set -a
-  # shellcheck source=/dev/null
-  source .env
-  set +a
+# Make loads the environment and builds once for all target devices.
+if [[ ${1:-} != --built ]]; then
+  exec make ota
 fi
 
-DEVICE_IPS="${DEVICE_IPS:-192.168.0.86}"
-BUILD_DIR="build"
+target=${2:?missing deployment target}
+build=${BUILD_DIR:-build}
+request=(curl --fail --show-error --silent --connect-timeout 10 --max-time 180)
+if [[ -n ${API_KEY:-} ]]; then
+  request+=(-H "X-API-Key: $API_KEY")
+fi
 
-# Build
-mkdir -p "$BUILD_DIR"
-docker build --build-arg "WEBAPP_REPO=${WEBAPP_REPO}" -t dripdrop-build .
-docker run --rm -v "$(pwd)/build:/output" dripdrop-build sh -c "
-  mkdir -p /output/webapp &&
-  cp .pio/build/esp32dev/firmware.bin /output/firmware.bin &&
-  cp .pio/build/esp32dev/littlefs.bin /output/littlefs.bin &&
-  cp -r data/webapp/. /output/webapp/ &&
-  echo 'Build complete. Artifacts in ./build/'
-"
-
-# OTA webapp: clear /webapp dir then upload individual files
-for ip in $DEVICE_IPS; do
-  echo "Clearing /webapp on $ip..."
-  curl -s -X DELETE "http://$ip/fs/dir?path=/webapp"
-
-  echo "Uploading webapp files to $ip..."
-  find "$BUILD_DIR/webapp" -type f | while read -r file; do
-    relpath="/webapp/${file#$BUILD_DIR/webapp/}"
-    echo "  $relpath"
-    curl -s -X POST "http://$ip/fs/upload?path=$relpath" -F "file=@$file"
+wait_online() {
+  local attempt
+  sleep 5
+  for ((attempt=0; attempt<60; attempt++)); do
+    if curl -fs --max-time 2 "$base/system/ping" >/dev/null; then return; fi
+    sleep 2
   done
-  echo "Done $ip"
-done
+  echo "$ip did not return after reboot" >&2
+  return 1
+}
 
-# OTA firmware: push firmware binary over WiFi (device reboots after this)
-for ip in $DEVICE_IPS; do
-  echo "Flashing firmware to $ip..."
-  curl -X POST "http://$ip/ota/upload" \
-    -F "firmware=@$BUILD_DIR/firmware.bin" \
-    --progress-bar | cat
+for ip in ${DEVICE_IPS:?missing device addresses}; do
+  base="http://$ip/api/v1"
+  echo "$target on $ip"
+  case "$target" in
+    ota|ota-firmware) "${request[@]}" "$base/ota/upload" -F "firmware=@$build/firmware.bin" ;;
+    ota-fs) "${request[@]}" "$base/ota/upload-fs" -F "fs=@$build/littlefs.bin" ;;
+    ota-webapp|wait-online) ;;
+    *) exit 2 ;;
+  esac
+  if [[ $target == ota || $target == wait-online ]]; then
+    wait_online
+  fi
+  if [[ $target == ota || $target == ota-webapp ]]; then
+    root="$build/webapp"
+    [[ -s "$root/index.html.gz" || -s "$root/index.html" ]] || exit 1
+    "${request[@]}" -X DELETE "$base/fs/dir?path=/webapp"
+    find "$root" -type f -print0 | while IFS= read -r -d '' file; do
+      "${request[@]}" "$base/fs/upload?path=/webapp/${file#"$root"/}" -F "file=@$file"
+    done
+  fi
+  echo "Done $ip"
 done

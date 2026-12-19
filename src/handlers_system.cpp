@@ -8,20 +8,33 @@
 #include "api_utils.h"
 #include "config.h"
 #include "mqtt.h"
+#include "wifi_manager.h"
+#include "net_worker.h"
+#include "scenarios.h"
 #include <WiFi.h>
 #include <time.h>
 
 void handleSystemStatus() {
-  sendCorsHeaders();
-  if (!checkApiAuth()) return;
-
   SystemStatus status = getSystemStatus();
 
   JsonDocument doc;
   doc["firmware"] = FIRMWARE_VERSION;
   doc["uptime"] = status.uptime;
-  doc["uptimeFormatted"] = String(status.uptime / 86400000) + "d " + String((status.uptime / 3600000) % 24) + "h " + String((status.uptime / 60000) % 60) + "m";
+  char uptimeFormatted[24];
+  snprintf(uptimeFormatted, sizeof(uptimeFormatted), "%lud %luh %lum",
+           (unsigned long)(status.uptime / 86400000),
+           (unsigned long)((status.uptime / 3600000) % 24),
+           (unsigned long)((status.uptime / 60000) % 60));
+  doc["uptimeFormatted"] = uptimeFormatted;
   doc["freeHeap"] = status.freeHeap;
+#if DRIPDROP_DIAGNOSTICS
+  doc["minFreeHeap"] = ESP.getMinFreeHeap();
+  doc["largestFreeBlock"] = ESP.getMaxAllocHeap();
+  doc["loopStackMinBytes"] = uxTaskGetStackHighWaterMark(nullptr);
+  doc["workerStackMinBytes"] = netWorkerMinStack();
+  doc["workerQueuePeak"] = netWorkerPeak();
+  doc["maxLoopMs"] = Runtime.maxLoopMs;
+#endif
   doc["wifiConnected"] = status.wifiConnected;
   doc["wifiRssi"] = status.wifiRssi;
   doc["apMode"] = status.apMode;
@@ -29,32 +42,28 @@ void handleSystemStatus() {
   doc["currentTime"] = status.currentTime;
   doc["activeRelays"] = status.activeRelays;
   doc["activeScenarios"] = status.activeScenarios;
+  doc["configReady"] = Runtime.configReady;
+  doc["scenarioSaveFailed"] = Scenarios.saveFailed();
 
-  String output;
-  serializeJson(doc, output);
-  server.send(200, "application/json", output);
+  sendJson(doc);
 }
 
 void handleSystemIp() {
-  sendCorsHeaders();
   server.send(200, "text/plain",
-              apMode ? WiFi.softAPIP().toString() : WiFi.localIP().toString());
+              Runtime.apMode ? WiFi.softAPIP().toString() : WiFi.localIP().toString());
 }
 
 void handleSystemPing() {
-  sendCorsHeaders();
   sendJsonResponse(200, "pong");
 }
 
 void handleSystemTime() {
-  sendCorsHeaders();
-
   JsonDocument doc;
   time_t now = time(nullptr);
   doc["unixTime"] = now;
-  doc["synced"] = ntpSynced.load();
+  doc["synced"] = Runtime.ntpSynced.load();
 
-  if (ntpSynced) {
+  if (now > MIN_VALID_UNIX_TIME) {
     struct tm timeInfo;
     localtime_r(&now, &timeInfo);
 
@@ -64,20 +73,12 @@ void handleSystemTime() {
     doc["dayOfWeek"] = timeInfo.tm_wday;
   }
 
-  String output;
-  serializeJson(doc, output);
-  server.send(200, "application/json", output);
+  sendJson(doc);
 }
 
 void handleSystemTimePost() {
-  sendCorsHeaders();
-  if (!checkApiAuth()) return;
-
   JsonDocument doc;
-  if (!parseJsonBody(doc)) {
-    sendJsonError(400, "Invalid JSON body");
-    return;
-  }
+  if (!parseJsonBody(doc)) return;
 
   if (!doc["unixTime"].is<long>()) {
     sendJsonError(400, "unixTime (integer) is required");
@@ -95,16 +96,13 @@ void handleSystemTimePost() {
   tv.tv_usec = 0;
   settimeofday(&tv, nullptr);
 
-  ntpSynced = true;
-  lastNtpSync = millis();
+  Runtime.ntpSynced.store(false);
 
   sendJsonResponse(200, "ok");
 }
 
 void handleSystemReboot() {
-  sendCorsHeaders();
-  if (!checkApiAuth()) return;
-
+  if (!flushScenarios()) return;
   sendJsonResponse(200, "Rebooting...");
   Mqtt.publishEvent(LogLevel::INFO, LogEvent::SYSTEM_REBOOT);
   delay(500);
@@ -112,59 +110,44 @@ void handleSystemReboot() {
 }
 
 void handleSystemNameGet() {
-  sendCorsHeaders();
-  if (!checkApiAuth()) return;
-
   JsonDocument doc;
-  doc["name"] = deviceName;
+  doc["name"] = Settings.name;
 
-  String output;
-  serializeJson(doc, output);
-  server.send(200, "application/json", output);
+  sendJson(doc);
 }
 
 void handleSystemNamePost() {
-  sendCorsHeaders();
-  if (!checkApiAuth()) return;
-
   JsonDocument doc;
-  if (!parseJsonBody(doc)) {
-    sendJsonError(400, "Invalid JSON");
-    return;
-  }
+  if (!parseJsonBody(doc)) return;
 
   if (!doc["name"].is<const char*>() || strlen(doc["name"].as<const char*>()) == 0) {
     sendJsonError(400, "name (string) is required");
     return;
   }
 
-  deviceName = doc["name"].as<const char*>();
-  saveSettings();
+  JsonDocument next;
+  Settings.encode(next);
+  next["name"] = doc["name"];
+  if (!commitSettings(next)) return;
+  Mqtt.reconfigure();  // topics and client ID are derived from the name
+  restartMdns();       // and so is the .local hostname
   sendJsonResponse(200, "ok");
 }
 
 void handleSystemMqttGet() {
-  sendCorsHeaders();
-  if (!checkApiAuth()) return;
-
   JsonDocument doc;
-  doc["enabled"]   = Mqtt.getEnabled();
-  doc["server"]    = Mqtt.getServer();
-  doc["port"]      = Mqtt.getPort();
-  doc["user"]      = Mqtt.getUser();
+  doc["enabled"]   = Settings.mqttEnabled;
+  doc["server"]    = Settings.mqttServer;
+  doc["port"]      = Settings.mqttPort;
+  doc["user"]      = Settings.mqttUser;
   doc["connected"] = Mqtt.isConnected();
 
-  String output;
-  serializeJson(doc, output);
-  server.send(200, "application/json", output);
+  sendJson(doc);
 }
 
 void handleSystemWifiGet() {
-  sendCorsHeaders();
-  if (!checkApiAuth()) return;
-
   JsonDocument doc;
-  if (apMode) {
+  if (Runtime.apMode) {
     doc["ssid"] = nullptr;
     doc["connected"] = false;
     doc["apMode"] = true;
@@ -174,70 +157,44 @@ void handleSystemWifiGet() {
     doc["apMode"] = false;
   }
 
-  String output;
-  serializeJson(doc, output);
-  server.send(200, "application/json", output);
+  sendJson(doc);
 }
 
 void handleSystemWifiPost() {
-  sendCorsHeaders();
-  if (!checkApiAuth()) return;
-
   JsonDocument doc;
-  if (!parseJsonBody(doc)) {
-    sendJsonError(400, "Invalid JSON");
-    return;
-  }
+  if (!parseJsonBody(doc)) return;
 
   if (!doc["ssid"].is<const char*>() || strlen(doc["ssid"].as<const char*>()) == 0) {
     sendJsonError(400, "ssid (string) is required");
     return;
   }
 
-  wifiSsid = doc["ssid"].as<const char*>();
-  if (doc["password"].is<const char*>()) {
-    wifiPassword = doc["password"].as<const char*>();
-  }
+  JsonDocument next;
+  Settings.encode(next);
+  next["wifiSsid"] = doc["ssid"];
+  if (!doc["password"].isUnbound()) next["wifiPassword"] = doc["password"];
+  if (!commitSettings(next)) return;
 
-  saveSettings();
-
-  apMode = false;
-  WiFi.mode(WIFI_STA);
-  WiFi.setAutoReconnect(true);
-  WiFi.begin(wifiSsid.c_str(), wifiPassword.c_str());
-
+  // Switch networks only after this response is out; the AP (if up) stays up
+  // until the new network connects, so wrong credentials can't strand us.
   sendJsonResponse(200, "ok");
+  WifiMgr.requestReconnect();
 }
 
 void handleSystemMqttPost() {
-  sendCorsHeaders();
-  if (!checkApiAuth()) return;
-
   JsonDocument doc;
-  if (!parseJsonBody(doc)) {
-    sendJsonError(400, "Invalid JSON");
-    return;
+  if (!parseJsonBody(doc)) return;
+
+  JsonDocument next;
+  Settings.encode(next);
+  const struct { const char* api; const char* key; } fields[] = {
+    {"enabled", "mqttEnabled"}, {"server", "mqttServer"}, {"port", "mqttPort"},
+    {"user", "mqttUser"}, {"password", "mqttPassword"}
+  };
+  for (auto field : fields) {
+    if (!doc[field.api].isUnbound()) next[field.key] = doc[field.api];
   }
-
-  if (doc["enabled"].is<bool>()) {
-    Mqtt.setEnabled(doc["enabled"].as<bool>());
-  }
-
-  if (doc["server"].is<const char*>()) {
-    uint16_t port = doc["port"] | Mqtt.getPort();
-    Mqtt.setServer(doc["server"].as<const char*>(), port);
-  }
-
-  const char* user = doc["user"] | Mqtt.getUser().c_str();
-  const char* password = doc["password"] | "";
-  if (doc["user"].is<const char*>() || doc["password"].is<const char*>()) {
-    Mqtt.setCredentials(user, password);
-  }
-
-  saveSettings();
-
-  Mqtt.disconnect();
-  if (Mqtt.getEnabled()) Mqtt.begin();
-
+  if (!commitSettings(next)) return;
+  Mqtt.reconfigure();
   sendJsonResponse(200, "ok");
 }

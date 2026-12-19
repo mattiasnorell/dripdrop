@@ -11,10 +11,8 @@
 #include <time.h>
 
 void handleTimerGet() {
-  sendCorsHeaders();
-  if (!checkApiAuth()) return;
-
-  time_t now = time(nullptr);
+  const time_t now = time(nullptr);
+  const uint32_t ms = millis();
 
   JsonDocument doc;
   JsonArray arr = doc.to<JsonArray>();
@@ -25,35 +23,21 @@ void handleTimerGet() {
 
     JsonObject obj = arr.add<JsonObject>();
     obj["relayId"] = timer->relayId;
-    obj["endTime"] = timer->endTime;
-    obj["active"] = timer->isActive(now);
-
-    if (timer->isActive(now)) {
-      obj["remaining"] = static_cast<long>(timer->endTime - now);
-    }
+    const uint32_t remaining = timer->remaining(ms);
+    obj["endTime"] = remaining ? static_cast<int64_t>(now) + remaining : -1;
+    obj["active"] = remaining > 0;
+    if (remaining) obj["remaining"] = remaining;
   }
 
-  String output;
-  serializeJson(doc, output);
-  server.send(200, "application/json", output);
+  sendJson(doc);
 }
 
 void handleTimerPost() {
-  sendCorsHeaders();
-  if (!checkApiAuth()) return;
-
-  uint8_t relayId = server.pathArg(0).toInt();
-
-  if (!Relays.isValidId(relayId)) {
-    sendJsonError(404, "Relay not found");
-    return;
-  }
+  uint8_t relayId;
+  if (!pathRelayId(relayId)) return;
 
   JsonDocument doc;
-  if (!parseJsonBody(doc)) {
-    sendJsonError(400, "Invalid JSON");
-    return;
-  }
+  if (!parseJsonBody(doc)) return;
 
   if (!doc["duration"].is<int>()) {
     sendJsonError(400, "Missing duration");
@@ -64,7 +48,7 @@ void handleTimerPost() {
 
   if (duration == 0 || duration > MAX_TIMER_DURATION_SEC) {
     char msg[64];
-    snprintf(msg, sizeof(msg), "Duration must be 1-%lu seconds", MAX_TIMER_DURATION_SEC);
+    snprintf(msg, sizeof(msg), "Duration must be 1-%lu seconds", (unsigned long)MAX_TIMER_DURATION_SEC);
     sendJsonError(400, msg);
     return;
   }
@@ -78,15 +62,8 @@ void handleTimerPost() {
 }
 
 void handleTimerAbort() {
-  sendCorsHeaders();
-  if (!checkApiAuth()) return;
-
-  uint8_t relayId = server.pathArg(0).toInt();
-
-  if (!Relays.isValidId(relayId)) {
-    sendJsonError(404, "Relay not found");
-    return;
-  }
+  uint8_t relayId;
+  if (!pathRelayId(relayId)) return;
 
   Timers.abort(relayId);
   sendJsonResponse(200, "ok");

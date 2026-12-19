@@ -5,8 +5,8 @@
  * Subscribes to command topics for remote relay and timer control.
  * Uses LWT for availability tracking (online/offline).
  *
- * Disabled by default at runtime (_enabled = false).
- * Enable via setEnabled(true) or the GUI (POST /system/mqtt).
+ * Disabled by default at runtime.
+ * Enable via the GUI (POST /system/mqtt).
  */
 
 #ifndef DRIPDROP_MQTT_H
@@ -15,6 +15,8 @@
 #include <Arduino.h>
 #include <WiFi.h>
 #include <PubSubClient.h>
+#include <ArduinoJson.h>
+#include <atomic>
 #include "config.h"
 
 // Log severity level constants
@@ -58,20 +60,16 @@ public:
   void publishSystemStatus();
   void publishSensorReading(const char* uid, float value, const char* type, const char* unit);
   void publishAllSensorReadings();
-  void publishEvent(const char* level, const char* event, const char* details = nullptr);
-
+  void publishRelayEvent(const char* event, uint8_t relayId, uint32_t seconds = 0);
+  // Details too large for the MQTT buffer are replaced by detailsTruncated.
+  void publishEvent(const char* level, const char* event, JsonVariantConst details = {});
   bool isConnected() const;
 
-  void setServer(const char* server, uint16_t port);
-  void setCredentials(const char* user, const char* password);
-  const String& getServer() const   { return _server; }
-  uint16_t getPort() const          { return _port; }
-  const String& getUser() const     { return _user; }
-
-  void setEnabled(bool enabled);
-  bool getEnabled() const            { return _enabled; }
-
-  void disconnect();
+  /**
+   * Apply changed settings (server, credentials, device name): drop the
+   * current connection, rebuild topics and reconnect on the next loop().
+   */
+  void reconfigure();
 
 private:
   WiFiClient _wifiClient;
@@ -82,18 +80,24 @@ private:
   void subscribe();
   void publishAvailability();
   void buildTopicPrefix();
+  void disconnect();
+  void connectWorker();
+  void publishJson(const char* topic, const JsonDocument& doc, bool retained);
+  void backOff(unsigned long now);
 
   unsigned long _lastReconnectAttempt = 0;
+  unsigned long _reconnectDelay = 0;     // backoff; 0 = try right away
   unsigned long _lastStatePublish = 0;
 
-  bool _enabled = false;
-  String _server;
+  // Only the worker touches the client from enqueue until connect completes.
+  // Reconfiguration waits for ownership to return to the loop.
+  enum class Connection { Idle, Pending, Success, Failed };
+  std::atomic<Connection> _connection{Connection::Idle};
+  bool _reconfigure = false;
+  String _server, _user, _password, _clientId, _topicPrefix;
   uint16_t _port = MQTT_PORT;
-  String _user;
-  String _password;
-  String _topicPrefix;
 };
 
 extern MqttManager Mqtt;
 
-#endif // DRIPDROP_MQTT_H
+#endif

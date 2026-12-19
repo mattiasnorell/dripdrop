@@ -28,12 +28,14 @@ public:
    * @param index Relay index (0-based)
    * @param on Target state
    * @param source What is controlling this relay
+   * @param durationMs Independent GPIO cutoff, zero for an untimed output
    * @return true if state changed, false if already in state or invalid index
    */
-  bool setState(uint8_t index, bool on, RelaySource source = RelaySource::MANUAL);
+  bool setState(uint8_t index, bool on, RelaySource source = RelaySource::MANUAL,
+                uint32_t durationMs = 0);
   
   /**
-   * Get relay state from hardware
+   * Get the logical state, reconciled with the GPIO deadline by TimerManager
    * @param index Relay index (0-based)
    * @return Current relay state
    */
@@ -87,19 +89,26 @@ public:
    */
   bool setCustomName(uint8_t index, const char* name);
 
+  /**
+   * Called with the 1-based relay ID whenever a relay's state or owner
+   * changes (and on notifyChanged()). Lets MQTT report every change from one
+   * place instead of each caller remembering to publish.
+   */
+  using ChangeHandler = void (*)(uint8_t relayId);
+  void onChange(ChangeHandler handler) { _onChange = handler; }
+
+  /**
+   * Report relay `index` to the change handler without changing it — for
+   * changes the relay itself doesn't see, such as its timer starting or ending.
+   */
+  void notifyChanged(uint8_t index) const {
+    if (_onChange && isValidIndex(index)) _onChange(index + 1);
+  }
+
 private:
   Relay _relays[NUM_RELAYS];
+  ChangeHandler _onChange = nullptr;
   
-  /**
-   * Write to relay hardware
-   */
-  void writeHardware(uint8_t index, bool on);
-
-  /**
-   * Read from relay hardware
-   */
-  bool readHardware(uint8_t index) const;
-
   /**
    * Load custom names from LittleFS
    */
@@ -108,7 +117,7 @@ private:
   /**
    * Save custom names to LittleFS
    */
-  void saveNames();
+  bool saveNames();
 };
 
 // Global instance

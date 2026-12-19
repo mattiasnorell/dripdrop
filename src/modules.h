@@ -99,6 +99,8 @@ public:
    * @return Number of modules found with valid magic bytes.
    */
   uint8_t scanModules();
+  void beginScan();
+  bool scanStep();
 
   /**
    * Persist a discovered module to LittleFS by UID.
@@ -118,36 +120,10 @@ public:
    */
   bool removeModule(const char* uid);
 
-  /**
-   * Set a custom name for a registered module and persist to flash.
-   * Pass nullptr or empty string to clear. Returns false if uid is not registered.
-   *
-   * @param uid   UID of the module to name.
-   * @param name  Display name (max 31 chars), or nullptr/empty to clear.
-   * @return true on success; false if the UID is not registered.
-   */
-  bool setCustomName(const char* uid, const char* name, bool persist = true);
-
-  /**
-   * Set the unit label for a registered module and persist to flash.
-   * Unit is user-defined (not derived from hardware). Pass nullptr or empty to clear.
-   *
-   * @param uid   UID of the module.
-   * @param unit  Unit string (max 4 chars), or nullptr/empty to clear.
-   * @return true on success; false if the UID is not registered.
-   */
-  bool setUnit(const char* uid, const char* unit, bool persist = true);
-
-  /**
-   * Enable or disable MQTT publishing of this module's sensor readings.
-   * Registered modules default to enabled; disabling opts a specific module
-   * out of publishAllSensorReadings() without unregistering it.
-   *
-   * @param uid      UID of the module.
-   * @param enabled  true to publish readings, false to suppress them.
-   * @return true on success; false if the UID is not registered.
-   */
-  bool setPublish(const char* uid, bool enabled, bool persist = true);
+  // Omitted fields are preserved. Explicit null clears name or unit.
+  enum class UpdateResult { Ok, Missing, Invalid, Failed };
+  UpdateResult update(const char* uid, JsonObjectConst patch);
+  bool writeFailed() const { return _writeFailed; }
 
   /**
    * Send CMD_GET_READING to addr and read a SensorResponse.
@@ -161,27 +137,27 @@ public:
   bool readModule(uint8_t addr, SensorResponse& out);
 
   /**
-   * Send CMD_DO_ACTION + cmd to a driver module at addr. Fire-and-forget —
-   * only the I²C ACK is checked. Returns false if addr is not a registered
+   * Send CMD_DO_ACTION + cmd to a registered driver module. Fire-and-forget —
+   * only the I²C ACK is checked. Returns false if uid is not a registered
    * driver or the I²C transmission is not acknowledged.
    *
-   * @param addr  I²C address of the driver module.
+   * @param uid   UID of the driver module.
    * @param cmd   Action byte interpreted by the module firmware.
-   * @return true on ACK; false on NACK or role mismatch.
+   * @return true on ACK; false on NACK, unknown uid or role mismatch.
    */
-  bool commandModule(uint8_t addr, uint8_t cmd);
+  bool commandModule(const char* uid, uint8_t cmd);
 
   /**
    * Serialize the most recent scanModules() results as a JSON array.
    * Fields per entry: addr (int), uid, role, type, version, registered (bool).
    */
-  void serializeScan(String& out) const;
+  void scanJson(JsonDocument& doc) const;
 
   /**
    * Serialize all registered modules as a JSON array.
    * Fields per entry: uid, role, type, version, addr (int), customName, unit.
    */
-  void serializeRegistered(String& out) const;
+  void registeredJson(JsonDocument& doc) const;
 
   /**
    * Return the I²C address of a registered module by UID.
@@ -199,9 +175,10 @@ public:
    */
   bool getRegistered(uint8_t index, ModuleInfo& out) const;
 
-  void save();
-
 private:
+  bool save();
+  bool _writeFailed = false;
+  uint8_t _nextAddr = I2C_ADDR_MIN;
   // ---- Internal representations ----------------------------------------
 
   struct RegisteredModule {
@@ -248,7 +225,6 @@ private:
   // ---- Lookup helpers -------------------------------------------------
 
   bool findRegistered(const char* uid, uint8_t& outIndex) const;
-  bool findRegisteredByAddr(uint8_t addr, uint8_t& outIndex) const;
   bool findDiscovered(const char* uid, uint8_t& outIndex) const;
 };
 

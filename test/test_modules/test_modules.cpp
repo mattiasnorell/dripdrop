@@ -8,15 +8,9 @@
  */
 
 #include <unity.h>
+#include <LittleFS.h>
+#include "modules.h"
 #include <ArduinoJson.h>
-#include "../../src/modules.h"
-
-// Pull in stub globals (Wire, LittleFS, Mqtt) and the real implementation
-#include "../stubs/stubs_common.cpp"
-#include "../stubs/stubs_mqtt.cpp"
-#include "../../src/modules.cpp"
-
-extern ModuleManager Modules;
 
 // ============================================================================
 // Test helpers
@@ -60,7 +54,8 @@ static void stubDescriptor(uint8_t addr, uint8_t role, const char* type,
 
 void setUp(void) {
   Wire.stub_reset();
-  Modules.begin();  // LittleFS stub returns falsy File → starts with empty lists
+  LittleFS.stub_reset();
+  Modules.begin();  // empty in-memory FS → starts with empty lists
 }
 
 void tearDown(void) {}
@@ -114,11 +109,8 @@ void test_scan_newly_discovered_module_is_unregistered(void) {
   stubDescriptor(0x28, ROLE_SENSOR, "TMP", 1, "AABBCCDDEEFF");
   Modules.scanModules();
 
-  String json;
-  Modules.serializeScan(json);
-
   JsonDocument doc;
-  deserializeJson(doc, json);
+  Modules.scanJson(doc);
   TEST_ASSERT_FALSE(doc[0]["registered"].as<bool>());
 }
 
@@ -133,11 +125,8 @@ void test_scan_sets_registered_flag_for_known_uid(void) {
   stubDescriptor(0x28, ROLE_SENSOR, "TMP", 1, "AABBCCDDEEFF");
   Modules.scanModules();
 
-  String json;
-  Modules.serializeScan(json);
-
   JsonDocument doc;
-  deserializeJson(doc, json);
+  Modules.scanJson(doc);
   TEST_ASSERT_TRUE(doc[0]["registered"].as<bool>());
 }
 
@@ -145,11 +134,8 @@ void test_scan_result_contains_correct_fields(void) {
   stubDescriptor(0x28, ROLE_SENSOR, "TMP", 3, "DEADBEEF1234");
   Modules.scanModules();
 
-  String json;
-  Modules.serializeScan(json);
-
   JsonDocument doc;
-  deserializeJson(doc, json);
+  Modules.scanJson(doc);
   TEST_ASSERT_EQUAL(0x28,                  doc[0]["addr"].as<int>());
   TEST_ASSERT_EQUAL_STRING("sensor",       doc[0]["role"].as<const char*>());
   TEST_ASSERT_EQUAL_STRING("TMP",          doc[0]["type"].as<const char*>());
@@ -161,11 +147,8 @@ void test_scan_result_driver_has_driver_role(void) {
   stubDescriptor(0x28, ROLE_DRIVER, "RLY", 1, "DEADBEEF1234");
   Modules.scanModules();
 
-  String json;
-  Modules.serializeScan(json);
-
   JsonDocument doc;
-  deserializeJson(doc, json);
+  Modules.scanJson(doc);
   TEST_ASSERT_EQUAL_STRING("driver", doc[0]["role"].as<const char*>());
 }
 
@@ -201,11 +184,8 @@ void test_register_persists_correct_metadata(void) {
   Modules.scanModules();
   Modules.registerModule("AABBCCDDEEFF");
 
-  String json;
-  Modules.serializeRegistered(json);
-
   JsonDocument doc;
-  deserializeJson(doc, json);
+  Modules.registeredJson(doc);
   TEST_ASSERT_EQUAL_STRING("AABBCCDDEEFF", doc[0]["uid"].as<const char*>());
   TEST_ASSERT_EQUAL_STRING("sensor",       doc[0]["role"].as<const char*>());
   TEST_ASSERT_EQUAL_STRING("TMP",          doc[0]["type"].as<const char*>());
@@ -218,11 +198,8 @@ void test_register_driver_persists_driver_role(void) {
   Modules.scanModules();
   Modules.registerModule("DRIVER000001");
 
-  String json;
-  Modules.serializeRegistered(json);
-
   JsonDocument doc;
-  deserializeJson(doc, json);
+  Modules.registeredJson(doc);
   TEST_ASSERT_EQUAL_STRING("driver", doc[0]["role"].as<const char*>());
 }
 
@@ -249,11 +226,8 @@ void test_remove_clears_registered_flag_in_discovered_list(void) {
   Modules.registerModule("AABBCCDDEEFF");
   Modules.removeModule("AABBCCDDEEFF");
 
-  String json;
-  Modules.serializeScan(json);
-
   JsonDocument doc;
-  deserializeJson(doc, json);
+  Modules.scanJson(doc);
   TEST_ASSERT_FALSE(doc[0]["registered"].as<bool>());
 }
 
@@ -270,8 +244,10 @@ void test_remove_middle_entry_compacts_list(void) {
 
   TEST_ASSERT_EQUAL(2, Modules.registeredCount());
 
+  JsonDocument doc;
+  Modules.registeredJson(doc);
   String json;
-  Modules.serializeRegistered(json);
+  serializeJson(doc, json);
   // UID000000002 must be absent; the other two must still be present
   TEST_ASSERT_NULL(strstr(json.c_str(), "UID000000002"));
   TEST_ASSERT_NOT_NULL(strstr(json.c_str(), "UID000000001"));
@@ -332,7 +308,7 @@ void test_command_succeeds_for_registered_driver(void) {
   // ACK the CMD_DO_ACTION command
   Wire.stub_setResponse(0x28, CMD_DO_ACTION, nullptr, 0);
 
-  TEST_ASSERT_TRUE(Modules.commandModule(0x28, 0x01));
+  TEST_ASSERT_TRUE(Modules.commandModule("DRIVER000001", 0x01));
 }
 
 void test_command_fails_for_sensor(void) {
@@ -340,12 +316,12 @@ void test_command_fails_for_sensor(void) {
   Modules.scanModules();
   Modules.registerModule("SENSORUID00001");
 
-  TEST_ASSERT_FALSE(Modules.commandModule(0x28, 0x01));
+  TEST_ASSERT_FALSE(Modules.commandModule("SENSORUID00001", 0x01));
 }
 
-void test_command_fails_for_unregistered_addr(void) {
-  // Address not registered at all
-  TEST_ASSERT_FALSE(Modules.commandModule(0x50, 0x01));
+void test_command_fails_for_unregistered_uid(void) {
+  // UID not registered at all
+  TEST_ASSERT_FALSE(Modules.commandModule("NOSUCHMODULE", 0x01));
 }
 
 void test_command_sends_correct_bytes(void) {
@@ -354,7 +330,7 @@ void test_command_sends_correct_bytes(void) {
   Modules.registerModule("DRIVER000001");
   Wire.stub_setResponse(0x28, CMD_DO_ACTION, nullptr, 0);
 
-  Modules.commandModule(0x28, 0x42);
+  Modules.commandModule("DRIVER000001", 0x42);
 
   TEST_ASSERT_EQUAL(0x28,          Wire.stub_lastTxAddr());
   TEST_ASSERT_EQUAL(CMD_DO_ACTION, Wire.stub_lastTxCmd());
@@ -367,22 +343,26 @@ void test_command_fails_when_no_ack(void) {
   Modules.registerModule("DRIVER000001");
 
   // No Wire stub for CMD_DO_ACTION → endTransmission returns NACK
-  TEST_ASSERT_FALSE(Modules.commandModule(0x28, 0x01));
+  TEST_ASSERT_FALSE(Modules.commandModule("DRIVER000001", 0x01));
 }
 
 // ============================================================================
-// Tests — serializeRegistered()
+// Tests — registeredJson()
 // ============================================================================
 
 void test_serialize_registered_empty_returns_empty_array(void) {
+  JsonDocument doc;
+  Modules.registeredJson(doc);
   String json;
-  Modules.serializeRegistered(json);
+  serializeJson(doc, json);
   TEST_ASSERT_EQUAL_STRING("[]", json.c_str());
 }
 
 void test_serialize_scan_empty_returns_empty_array(void) {
+  JsonDocument doc;
+  Modules.scanJson(doc);
   String json;
-  Modules.serializeScan(json);
+  serializeJson(doc, json);
   TEST_ASSERT_EQUAL_STRING("[]", json.c_str());
 }
 
@@ -390,8 +370,51 @@ void test_serialize_scan_empty_returns_empty_array(void) {
 // Test runner
 // ============================================================================
 
+void test_partial_update_preserves_other_fields_and_skips_repeated_writes() {
+  stubDescriptor(0x28, ROLE_SENSOR, "TMP", 1, "sensor");
+  Modules.beginScan();
+  TEST_ASSERT_TRUE(Modules.scanStep());
+  TEST_ASSERT_EQUAL(0, Modules.discoveredCount());
+  while (Modules.scanStep()) {}
+  TEST_ASSERT_TRUE(Modules.registerModule("sensor"));
+  JsonDocument patch;
+  deserializeJson(patch, R"({"customName":"Garden","unit":"C"})");
+  TEST_ASSERT_TRUE(Modules.update("sensor", patch.as<JsonObjectConst>()) == ModuleManager::UpdateResult::Ok);
+  deserializeJson(patch, R"({"publish":false})");
+  TEST_ASSERT_TRUE(Modules.update("sensor", patch.as<JsonObjectConst>()) == ModuleManager::UpdateResult::Ok);
+  size_t writes = stubFs().writes;
+  Modules.update("sensor", patch.as<JsonObjectConst>());
+  TEST_ASSERT_EQUAL(writes, stubFs().writes);
+  Modules.begin();
+  JsonDocument stored;
+  Modules.registeredJson(stored);
+  TEST_ASSERT_EQUAL_STRING("Garden", stored[0]["customName"].as<const char*>());
+  TEST_ASSERT_EQUAL_STRING("C", stored[0]["unit"].as<const char*>());
+  TEST_ASSERT_FALSE(stored[0]["publish"].as<bool>());
+  deserializeJson(patch, R"({"unit":null})");
+  Modules.update("sensor", patch.as<JsonObjectConst>());
+  ModuleInfo info;
+  TEST_ASSERT_TRUE(Modules.getRegistered(0, info));
+  TEST_ASSERT_EQUAL_STRING("", info.unit);
+}
+
+void test_registration_and_remove_rollback_on_save_failure() {
+  stubDescriptor(0x28, ROLE_SENSOR, "TMP", 1, "sensor");
+  Modules.scanModules();
+  LittleFS.stub_setTruncateOnClose(true);
+  TEST_ASSERT_FALSE(Modules.registerModule("sensor"));
+  TEST_ASSERT_EQUAL(0, Modules.registeredCount());
+  LittleFS.stub_setTruncateOnClose(false);
+  TEST_ASSERT_TRUE(Modules.registerModule("sensor"));
+  LittleFS.stub_setTruncateOnClose(true);
+  TEST_ASSERT_FALSE(Modules.removeModule("sensor"));
+  TEST_ASSERT_EQUAL(0x28, Modules.addrForUid("sensor"));
+}
+
 int main(int argc, char** argv) {
   UNITY_BEGIN();
+  RUN_TEST(test_partial_update_preserves_other_fields_and_skips_repeated_writes);
+  RUN_TEST(test_registration_and_remove_rollback_on_save_failure);
 
   // Initialization
   RUN_TEST(test_begin_starts_with_empty_lists);
@@ -428,7 +451,7 @@ int main(int argc, char** argv) {
   // Commands
   RUN_TEST(test_command_succeeds_for_registered_driver);
   RUN_TEST(test_command_fails_for_sensor);
-  RUN_TEST(test_command_fails_for_unregistered_addr);
+  RUN_TEST(test_command_fails_for_unregistered_uid);
   RUN_TEST(test_command_sends_correct_bytes);
   RUN_TEST(test_command_fails_when_no_ack);
 

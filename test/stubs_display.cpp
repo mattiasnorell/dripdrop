@@ -1,10 +1,10 @@
 /**
  * DisplayController stub for native unit testing.
  *
- * Only the symbols referenced by scenarios.cpp (the Display global and
+ * Only the symbols referenced by scenario_actions.cpp (the Display global and
  * showOverride) need a definition; the rendering path is hardware-only.
  */
-#include "../../src/display.h"
+#include "../src/display.h"
 
 DisplayController Display;
 

@@ -17,7 +17,7 @@
  *
  * STA-only: all activity is suppressed in AP mode and while disconnected.
  * Fully decoupled from the I2C (Modules) and HTTP (server) layers; the only
- * shared state it reads is the deviceName / apMode globals.
+ * shared state it reads is device settings and connection state.
  *
  * handle() is non-blocking and safe to call every loop() iteration.
  */
@@ -43,7 +43,8 @@ private:
   void startSocket();
   void stopSocket();
   void handlePacket();
-  void buildPayload(char* out, size_t outLen);
+  uint32_t _lastPoll = 0;
+  size_t buildPayload(char* out, size_t outLen);
   void sendTo(IPAddress ip, uint16_t port);
   void broadcastAnnounce();
   IPAddress broadcastAddress() const;

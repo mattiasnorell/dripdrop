@@ -7,26 +7,30 @@
 #include "api_utils.h"
 #include "scenarios.h"
 #include "mqtt.h"
+#include "timers.h"
 #include <time.h>
 
 void handleScenarioList() {
-  sendCorsHeaders();
-  if (!checkApiAuth()) return;
-
-  String output;
-  Scenarios.serialize(output);
-  server.send(200, "application/json", output);
+  // Streamed as chunks, one scenario at a time, so the whole list (up to
+  // SCENARIOS_MAX_JSON_BYTES) is never built in RAM at once.
+  server.setContentLength(CONTENT_LENGTH_UNKNOWN);
+  server.send(200, "application/json", "");
+  server.sendContent("[");
+  bool first = true;
+  bool ok = Scenarios.serializeEach([&first](const String& json) {
+    if (!first) server.sendContent(",");
+    first = false;
+    server.sendContent(json);
+    Timers.check(millis());
+  });
+  if (!ok) { server.client().stop(); return; }
+  server.sendContent("]");
+  server.sendContent("");  // terminating chunk
 }
 
 void handleScenarioAdd() {
-  sendCorsHeaders();
-  if (!checkApiAuth()) return;
-
   JsonDocument doc;
-  if (!parseJsonBody(doc)) {
-    sendJsonError(400, "Invalid JSON");
-    return;
-  }
+  if (!parseJsonBody(doc)) return;
 
   JsonObject input = doc.as<JsonObject>();
   String newId;
@@ -37,30 +41,23 @@ void handleScenarioAdd() {
     return;
   }
 
-  char d[96];
-  snprintf(d, sizeof(d), "{\"id\":\"%s\",\"name\":\"%s\"}", newId.c_str(), input["name"].as<const char*>());
-  Mqtt.publishEvent(LogLevel::INFO, LogEvent::SCENARIO_ADD, d);
+  JsonDocument d;
+  d["id"] = newId;
+  d["name"] = input["name"];
+  Mqtt.publishEvent(LogLevel::INFO, LogEvent::SCENARIO_ADD, d.as<JsonVariantConst>());
 
   JsonDocument response;
   response["message"] = "ok";
   response["id"] = newId;
 
-  String output;
-  serializeJson(response, output);
-  server.send(200, "application/json", output);
+  sendJson(response);
 }
 
 void handleScenarioUpdate() {
-  sendCorsHeaders();
-  if (!checkApiAuth()) return;
-
   String id = server.pathArg(0);
 
   JsonDocument doc;
-  if (!parseJsonBody(doc)) {
-    sendJsonError(400, "Invalid JSON");
-    return;
-  }
+  if (!parseJsonBody(doc)) return;
 
   JsonObject input = doc.as<JsonObject>();
   const char* err = Scenarios.update(id.c_str(), input);
@@ -70,16 +67,14 @@ void handleScenarioUpdate() {
     return;
   }
 
-  char d[96];
-  snprintf(d, sizeof(d), "{\"id\":\"%s\",\"name\":\"%s\"}", id.c_str(), input["name"].as<const char*>());
-  Mqtt.publishEvent(LogLevel::INFO, LogEvent::SCENARIO_UPDATE, d);
+  JsonDocument d;
+  d["id"] = id;
+  d["name"] = input["name"];
+  Mqtt.publishEvent(LogLevel::INFO, LogEvent::SCENARIO_UPDATE, d.as<JsonVariantConst>());
   sendJsonResponse(200, "ok");
 }
 
 void handleScenarioDelete() {
-  sendCorsHeaders();
-  if (!checkApiAuth()) return;
-
   String id = server.pathArg(0);
 
   if (!Scenarios.remove(id.c_str())) {
@@ -87,16 +82,13 @@ void handleScenarioDelete() {
     return;
   }
 
-  char d[48];
-  snprintf(d, sizeof(d), "{\"id\":\"%s\"}", id.c_str());
-  Mqtt.publishEvent(LogLevel::INFO, LogEvent::SCENARIO_DELETE, d);
+  JsonDocument d;
+  d["id"] = id;
+  Mqtt.publishEvent(LogLevel::INFO, LogEvent::SCENARIO_DELETE, d.as<JsonVariantConst>());
   sendJsonResponse(200, "ok");
 }
 
 void handleScenarioRun() {
-  sendCorsHeaders();
-  if (!checkApiAuth()) return;
-
   String id = server.pathArg(0);
 
   if (!Scenarios.run(id.c_str(), time(nullptr))) {

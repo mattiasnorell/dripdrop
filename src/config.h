@@ -3,14 +3,21 @@
  * 
  * This file contains all configurable parameters for the DripDrop irrigation system.
  * 
- * For local/private settings (WiFi credentials, etc.), create a file called
- * 'config_local.h' with your overrides. It will be included if it exists.
+ * For local/private overrides, create 'src/config_local.h' (gitignored) and
+ * #define any of the #ifndef-guarded macros below (AP_SSID, API_KEY,
+ * TIMEZONE_POSIX, ...). It is included first, so its values replace the
+ * defaults. The constexpr settings can only be changed here.
  */
 
 #ifndef DRIPDROP_CONFIG_H
 #define DRIPDROP_CONFIG_H
 
 #include <Arduino.h>
+
+// Local overrides first, so the #ifndef defaults below don't redefine them.
+#if __has_include("config_local.h")
+  #include "config_local.h"
+#endif
 
 // =============================================================================
 // WiFi Configuration
@@ -27,16 +34,28 @@
 
 // WiFi connection settings
 constexpr uint8_t WIFI_CONNECT_TIMEOUT_SEC = 30;
-constexpr uint8_t WIFI_RETRY_DELAY_SEC = 10;
-constexpr uint8_t WIFI_MAX_RETRIES = 3;
-constexpr unsigned long WIFI_RECONNECT_INTERVAL_MS = 30000;  // Check every 30 seconds
+
+// Station link down this long while running -> raise the fallback AP too
+constexpr unsigned long WIFI_AP_FALLBACK_MS = 120000;
+
+// While the fallback AP is up, retry the station this often (skipped while a
+// client is connected to the AP)
+constexpr unsigned long WIFI_STA_RETRY_INTERVAL_MS = 60000;
+
+// ...but retry at least this often even with AP clients, so a phone that
+// auto-joins the AP and stays can't keep the device off the network for good
+constexpr unsigned long WIFI_STA_FORCED_RETRY_MS = 600000;
 
 // =============================================================================
 // Network Configuration
 // =============================================================================
 
-// mDNS hostname (accessible as hostname.local)
+// mDNS hostname (accessible as hostname.local) when the device name gives none.
+// Normally the hostname is derived from the device name, so several devices on
+// one network don't collide.
 constexpr const char* MDNS_HOSTNAME = "dripdrop";
+
+constexpr size_t DEVICE_NAME_MAX_BYTES = 63;
 
 // Web server port
 constexpr uint16_t HTTP_PORT = 80;
@@ -48,6 +67,7 @@ constexpr uint16_t HTTP_PORT = 80;
 // UDP port for device discovery (listen + announce). Must match the central
 // discovery service.
 constexpr uint16_t DISCOVERY_PORT = 4210;
+constexpr uint32_t DISCOVERY_POLL_MS = 50;
 
 // How often to broadcast an unsolicited heartbeat announce (milliseconds)
 constexpr unsigned long DISCOVERY_HEARTBEAT_INTERVAL_MS = 15000;
@@ -74,8 +94,11 @@ constexpr unsigned long DISCOVERY_HEARTBEAT_INTERVAL_MS = 15000;
   #define MQTT_PASSWORD ""
 #endif
 
-// Non-blocking reconnect interval
-constexpr unsigned long MQTT_RECONNECT_INTERVAL_MS = 15000;
+// Reconnect backoff: starts at the interval and doubles per failed attempt up
+// to the max. DNS, TCP connect and CONNACK run on the network worker.
+constexpr unsigned long MQTT_RECONNECT_INTERVAL_MS     = 15000;
+constexpr unsigned long MQTT_RECONNECT_MAX_INTERVAL_MS = 300000;
+constexpr uint8_t       MQTT_CONNECT_TIMEOUT_SEC       = 2;
 
 // Periodic full-state publish interval
 constexpr unsigned long MQTT_STATE_INTERVAL_MS = 60000;
@@ -100,6 +123,11 @@ constexpr uint16_t MQTT_BUFFER_SIZE = 512;
 // Header name for API key
 constexpr const char* API_KEY_HEADER = "X-API-Key";
 
+// Largest JSON request body parseJsonBody() accepts (413 above this).
+// /config/import carries every config file at once, so it gets more room.
+constexpr size_t MAX_JSON_BODY_LEN        = 8192;
+constexpr size_t MAX_CONFIG_IMPORT_BODY_LEN = 32768;
+
 // =============================================================================
 // NTP Time Configuration
 // =============================================================================
@@ -108,18 +136,14 @@ constexpr const char* API_KEY_HEADER = "X-API-Key";
 constexpr const char* NTP_SERVER_PRIMARY = "pool.ntp.org";
 constexpr const char* NTP_SERVER_SECONDARY = "time.nist.gov";
 
-// Timezone offset from UTC in seconds (e.g., CET = 3600, CEST = 7200)
-#ifndef TIMEZONE_OFFSET_SEC
-  #define TIMEZONE_OFFSET_SEC 3600  // UTC+1 (Central European Time)
+// POSIX TZ string: standard offset plus the DST switch rules, so the clock
+// moves between winter and summer time on the right dates. Note the inverted
+// sign (CET-1 means UTC+1). Default: Central European Time — last Sunday in
+// March 02:00 to last Sunday in October 03:00.
+// Examples: "GMT0BST,M3.5.0/1,M10.5.0" (UK), "EST5EDT,M3.2.0,M11.1.0" (US East)
+#ifndef TIMEZONE_POSIX
+  #define TIMEZONE_POSIX "CET-1CEST,M3.5.0,M10.5.0/3"
 #endif
-
-// Daylight saving time offset in seconds (usually 3600 for 1 hour)
-#ifndef DST_OFFSET_SEC
-  #define DST_OFFSET_SEC 3600
-#endif
-
-// NTP sync interval in milliseconds (default: 1 hour)
-constexpr unsigned long NTP_SYNC_INTERVAL_MS = 3600000UL;
 
 // =============================================================================
 // Hardware Configuration
@@ -154,33 +178,42 @@ constexpr time_t MIN_VALID_UNIX_TIME = 1000000000;
 // Maximum timer duration in seconds (default: 24 hours)
 constexpr uint32_t MAX_TIMER_DURATION_SEC = 86400;
 
+// Default failsafe for manual ON (REST/MQTT): the relay turns itself off after
+// this many seconds. Configurable via /system/relays; 0 = no limit.
+constexpr uint32_t DEFAULT_MANUAL_MAX_ON_SEC = 3600;
+
 // Maximum scenario action duration in seconds (default: 4 hours)
 constexpr uint16_t MAX_SCENARIO_DURATION_SEC = 14400;
 
-// callUrl action limits
-constexpr uint8_t  CALL_URL_QUEUE_SIZE      = 4;
-// Kept well under WATCHDOG_TIMEOUT_MS so a single slow/unreachable host can't
-// trip the task watchdog; drainCallUrlQueue() also pets the watchdog per request.
-constexpr uint32_t CALL_URL_TIMEOUT_MS      = 4000;
+// Per-scenario structure limits (enforced by parse() on add/update/load)
+constexpr uint8_t  SCENARIO_MAX_CONDITIONS  = 8;
+constexpr uint8_t  SCENARIO_MAX_ACTIONS     = 8;
+constexpr uint16_t SCENARIO_MAX_NAME_LEN    = 64;
+constexpr uint16_t SCENARIO_MAX_ROW_LEN     = 32;  // display rows (LCD shows 20)
+constexpr uint16_t SCENARIO_MAX_UID_LEN     = 32;
+
+// Upper bound on the serialized size of all scenarios together. The typed runtime
+// representation and JSON parsing buffers have separate RAM costs.
+constexpr size_t   SCENARIOS_MAX_JSON_BYTES = 16384;
+
+// Pending jobs (callUrl requests, broker connections) for the background network
+// worker; further jobs are dropped while it is full.
+constexpr uint8_t  NET_WORKER_QUEUE_SIZE    = 8;
+
+// callUrl action limits. Requests run on the network worker task, so these
+// bound how long one slow host holds up the requests queued behind it.
+constexpr uint32_t CALL_URL_CONNECT_TIMEOUT_MS   = 2000;
+constexpr uint32_t CALL_URL_HANDSHAKE_TIMEOUT_SEC = 3;
+constexpr uint32_t CALL_URL_TIMEOUT_MS      = 2500;
 constexpr uint16_t CALL_URL_MAX_URL_LEN     = 256;
 constexpr uint16_t CALL_URL_MAX_HEADERS_LEN = 512;
 constexpr uint16_t CALL_URL_MAX_BODY_LEN    = 512;
 
 // =============================================================================
-// Sensor Configuration (I2C)
-// =============================================================================
-
-// I2C addresses for sensor boards
-constexpr uint8_t SENSOR_ADDR_TEMP1  = 0x40;
-constexpr uint8_t SENSOR_ADDR_HUM1   = 0x00;  // Not connected yet
-constexpr uint8_t SENSOR_ADDR_SOIL1  = 0x00;  // Not connected yet
-constexpr uint8_t SENSOR_ADDR_WATER1 = 0x00;  // Not connected yet
-
-// =============================================================================
 // Timing Configuration
 // =============================================================================
 
-// How often to evaluate scenarios and timers (milliseconds)
+// How often to evaluate scenarios (milliseconds)
 constexpr unsigned long SCENARIO_CHECK_INTERVAL_MS = 5000;
 
 // Watchdog timeout in milliseconds
@@ -189,6 +222,11 @@ constexpr unsigned long WATCHDOG_TIMEOUT_MS = 8000;
 // =============================================================================
 // Debug Configuration
 // =============================================================================
+
+// Additional heap, task and loop measurements in /system/status
+#ifndef DRIPDROP_DIAGNOSTICS
+  #define DRIPDROP_DIAGNOSTICS 0
+#endif
 
 // Enable/disable debug output (set to 0 for production)
 #ifndef DEBUG_ENABLED
@@ -236,7 +274,7 @@ constexpr unsigned long DISPLAY_UPDATE_INTERVAL_MS = 1000;
 // Version Information
 // =============================================================================
 
-#define FIRMWARE_VERSION "4.7.1"
+#define FIRMWARE_VERSION "4.7.5"
 #define FIRMWARE_NAME "DripDrop"
 
 // =============================================================================
@@ -262,13 +300,5 @@ constexpr const char* SETTINGS_FILE = "/settings.json";
 
 // LittleFS file for custom relay names
 constexpr const char* RELAY_NAMES_FILE = "/relay_names.json";
-
-// =============================================================================
-// Include local overrides if available
-// =============================================================================
-
-#if __has_include("config_local.h")
-  #include "config_local.h"
-#endif
 
 #endif // DRIPDROP_CONFIG_H

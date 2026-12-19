@@ -89,8 +89,9 @@ void DisplayController::renderRow1(const String& ip, bool apMode) {
 void DisplayController::renderRow2(time_t now) {
     char buf[21];
     if (now > MIN_VALID_UNIX_TIME) {
-        struct tm* t = localtime(&now);
-        strftime(buf, sizeof(buf), "%H:%M:%S %y/%m/%d", t);
+        struct tm t;
+        localtime_r(&now, &t);
+        strftime(buf, sizeof(buf), "%H:%M:%S %y/%m/%d", &t);
     } else {
         strncpy(buf, "--:--:-- --/--/--", sizeof(buf));
     }

@@ -14,4 +14,8 @@ build/
 data/settings.json
 data/scenarios.json
 data/valve_names.json
+data/relay_names.json
 data/modules.json
+
+# Local compile-time overrides (see src/config.h)
+src/config_local.h

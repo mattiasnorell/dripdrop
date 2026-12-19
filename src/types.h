@@ -50,12 +50,16 @@ struct Relay {
  */
 struct Timer {
   uint8_t relayId;       // Associated relay (1-based)
-  time_t endTime;        // Unix timestamp when timer expires, -1 if inactive
-  RelaySource source;    // Logical owner to restore the relay to while active
-                         // (TIMER for user timers, SCENARIO for scenario auto-off)
+  uint32_t startedMs = 0;
+  uint32_t durationMs = 0;   // zero means inactive
+  RelaySource source = RelaySource::NONE;
 
-  inline bool isActive(time_t now) const { return endTime > 0 && endTime > now; }
-  inline void cancel() { endTime = -1; }
+  // Unsigned subtraction also works across the 32-bit millis() rollover.
+  uint32_t remaining(uint32_t nowMs) const {
+    const uint32_t elapsed = nowMs - startedMs;
+    return elapsed >= durationMs ? 0 : (durationMs - elapsed + 999) / 1000;
+  }
+  void cancel() { durationMs = 0; }
 };
 
 /**
