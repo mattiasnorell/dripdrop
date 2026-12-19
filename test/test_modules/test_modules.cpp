@@ -14,6 +14,7 @@
 // Pull in stub globals (Wire, LittleFS, Mqtt) and the real implementation
 #include "../stubs/stubs_common.cpp"
 #include "../stubs/stubs_mqtt.cpp"
+#include "../../src/storage.cpp"
 #include "../../src/modules.cpp"
 
 extern ModuleManager Modules;
@@ -60,7 +61,8 @@ static void stubDescriptor(uint8_t addr, uint8_t role, const char* type,
 
 void setUp(void) {
   Wire.stub_reset();
-  Modules.begin();  // LittleFS stub returns falsy File → starts with empty lists
+  LittleFS.stub_reset();
+  Modules.begin();  // empty in-memory FS → starts with empty lists
 }
 
 void tearDown(void) {}
@@ -332,7 +334,7 @@ void test_command_succeeds_for_registered_driver(void) {
   // ACK the CMD_DO_ACTION command
   Wire.stub_setResponse(0x28, CMD_DO_ACTION, nullptr, 0);
 
-  TEST_ASSERT_TRUE(Modules.commandModule(0x28, 0x01));
+  TEST_ASSERT_TRUE(Modules.commandModule("DRIVER000001", 0x01));
 }
 
 void test_command_fails_for_sensor(void) {
@@ -340,12 +342,12 @@ void test_command_fails_for_sensor(void) {
   Modules.scanModules();
   Modules.registerModule("SENSORUID00001");
 
-  TEST_ASSERT_FALSE(Modules.commandModule(0x28, 0x01));
+  TEST_ASSERT_FALSE(Modules.commandModule("SENSORUID00001", 0x01));
 }
 
-void test_command_fails_for_unregistered_addr(void) {
-  // Address not registered at all
-  TEST_ASSERT_FALSE(Modules.commandModule(0x50, 0x01));
+void test_command_fails_for_unregistered_uid(void) {
+  // UID not registered at all
+  TEST_ASSERT_FALSE(Modules.commandModule("NOSUCHMODULE", 0x01));
 }
 
 void test_command_sends_correct_bytes(void) {
@@ -354,7 +356,7 @@ void test_command_sends_correct_bytes(void) {
   Modules.registerModule("DRIVER000001");
   Wire.stub_setResponse(0x28, CMD_DO_ACTION, nullptr, 0);
 
-  Modules.commandModule(0x28, 0x42);
+  Modules.commandModule("DRIVER000001", 0x42);
 
   TEST_ASSERT_EQUAL(0x28,          Wire.stub_lastTxAddr());
   TEST_ASSERT_EQUAL(CMD_DO_ACTION, Wire.stub_lastTxCmd());
@@ -367,7 +369,7 @@ void test_command_fails_when_no_ack(void) {
   Modules.registerModule("DRIVER000001");
 
   // No Wire stub for CMD_DO_ACTION → endTransmission returns NACK
-  TEST_ASSERT_FALSE(Modules.commandModule(0x28, 0x01));
+  TEST_ASSERT_FALSE(Modules.commandModule("DRIVER000001", 0x01));
 }
 
 // ============================================================================
@@ -428,7 +430,7 @@ int main(int argc, char** argv) {
   // Commands
   RUN_TEST(test_command_succeeds_for_registered_driver);
   RUN_TEST(test_command_fails_for_sensor);
-  RUN_TEST(test_command_fails_for_unregistered_addr);
+  RUN_TEST(test_command_fails_for_unregistered_uid);
   RUN_TEST(test_command_sends_correct_bytes);
   RUN_TEST(test_command_fails_when_no_ack);
 

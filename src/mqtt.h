@@ -16,6 +16,7 @@
 #include <WiFi.h>
 #include <PubSubClient.h>
 #include <ArduinoJson.h>
+#include <atomic>
 #include "config.h"
 
 // Log severity level constants
@@ -79,6 +80,12 @@ public:
 
   void disconnect();
 
+  /**
+   * Apply changed settings (server, credentials, device name): drop the
+   * current connection, rebuild topics and reconnect on the next loop().
+   */
+  void reconfigure();
+
 private:
   WiFiClient _wifiClient;
   mutable PubSubClient _mqttClient;
@@ -88,9 +95,19 @@ private:
   void subscribe();
   void publishAvailability();
   void buildTopicPrefix();
+  bool brokerAddress(IPAddress& out);
+  void backOff(unsigned long now);
 
   unsigned long _lastReconnectAttempt = 0;
+  unsigned long _reconnectDelay = 0;     // backoff; 0 = try right away
   unsigned long _lastStatePublish = 0;
+
+  // Broker hostname lookup runs on the network worker (DNS can block ~14 s).
+  // _dnsGeneration discards a lookup that finishes after the server changed.
+  std::atomic<uint32_t> _resolvedIp{0};
+  std::atomic<uint32_t> _dnsGeneration{0};
+  std::atomic<bool> _resolving{false};
+  std::atomic<bool> _dnsFailed{false};   // set by the worker, consumed by loop()
 
   bool _enabled = false;
   String _server;

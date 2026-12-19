@@ -11,6 +11,7 @@
 // to avoid pulling the WebServer-heavy api_utils.h into this network module,
 // mirroring how mqtt.cpp references deviceName.
 extern String deviceName;
+extern String hostname;
 extern bool apMode;
 
 // Largest ANNOUNCE payload is comfortably under 200 bytes; round up for headroom.
@@ -86,7 +87,7 @@ void DeviceDiscovery::buildPayload(char* out, size_t outLen) {
   JsonDocument doc;
   doc["type"]       = "ANNOUNCE";
   doc["mac"]        = WiFi.macAddress();
-  doc["hostname"]   = String(MDNS_HOSTNAME) + ".local";
+  doc["hostname"]   = hostname + ".local";
   doc["name"]       = deviceName;
   doc["ip"]         = WiFi.localIP().toString();
   doc["fw_version"] = FIRMWARE_VERSION;

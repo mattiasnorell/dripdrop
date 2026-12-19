@@ -8,13 +8,11 @@
 #include "api_utils.h"
 #include "config.h"
 #include "mqtt.h"
+#include "wifi_manager.h"
 #include <WiFi.h>
 #include <time.h>
 
 void handleSystemStatus() {
-  sendCorsHeaders();
-  if (!checkApiAuth()) return;
-
   SystemStatus status = getSystemStatus();
 
   JsonDocument doc;
@@ -41,23 +39,19 @@ void handleSystemStatus() {
 }
 
 void handleSystemIp() {
-  sendCorsHeaders();
   server.send(200, "text/plain",
               apMode ? WiFi.softAPIP().toString() : WiFi.localIP().toString());
 }
 
 void handleSystemPing() {
-  sendCorsHeaders();
   sendJsonResponse(200, "pong");
 }
 
 void handleSystemTime() {
-  sendCorsHeaders();
-
   JsonDocument doc;
   time_t now = time(nullptr);
   doc["unixTime"] = now;
-  doc["synced"] = ntpSynced.load();
+  doc["synced"] = ntpSynced;
 
   if (ntpSynced) {
     struct tm timeInfo;
@@ -75,9 +69,6 @@ void handleSystemTime() {
 }
 
 void handleSystemTimePost() {
-  sendCorsHeaders();
-  if (!checkApiAuth()) return;
-
   JsonDocument doc;
   if (!parseJsonBody(doc)) return;
 
@@ -103,9 +94,6 @@ void handleSystemTimePost() {
 }
 
 void handleSystemReboot() {
-  sendCorsHeaders();
-  if (!checkApiAuth()) return;
-
   sendJsonResponse(200, "Rebooting...");
   Mqtt.publishEvent(LogLevel::INFO, LogEvent::SYSTEM_REBOOT);
   delay(500);
@@ -113,9 +101,6 @@ void handleSystemReboot() {
 }
 
 void handleSystemNameGet() {
-  sendCorsHeaders();
-  if (!checkApiAuth()) return;
-
   JsonDocument doc;
   doc["name"] = deviceName;
 
@@ -125,9 +110,6 @@ void handleSystemNameGet() {
 }
 
 void handleSystemNamePost() {
-  sendCorsHeaders();
-  if (!checkApiAuth()) return;
-
   JsonDocument doc;
   if (!parseJsonBody(doc)) return;
 
@@ -138,13 +120,12 @@ void handleSystemNamePost() {
 
   deviceName = doc["name"].as<const char*>();
   saveSettings();
+  Mqtt.reconfigure();  // topics and client ID are derived from the name
+  restartMdns();       // and so is the .local hostname
   sendJsonResponse(200, "ok");
 }
 
 void handleSystemMqttGet() {
-  sendCorsHeaders();
-  if (!checkApiAuth()) return;
-
   JsonDocument doc;
   doc["enabled"]   = Mqtt.getEnabled();
   doc["server"]    = Mqtt.getServer();
@@ -158,9 +139,6 @@ void handleSystemMqttGet() {
 }
 
 void handleSystemWifiGet() {
-  sendCorsHeaders();
-  if (!checkApiAuth()) return;
-
   JsonDocument doc;
   if (apMode) {
     doc["ssid"] = nullptr;
@@ -178,9 +156,6 @@ void handleSystemWifiGet() {
 }
 
 void handleSystemWifiPost() {
-  sendCorsHeaders();
-  if (!checkApiAuth()) return;
-
   JsonDocument doc;
   if (!parseJsonBody(doc)) return;
 
@@ -196,18 +171,13 @@ void handleSystemWifiPost() {
 
   saveSettings();
 
-  apMode = false;
-  WiFi.mode(WIFI_STA);
-  WiFi.setAutoReconnect(true);
-  WiFi.begin(wifiSsid.c_str(), wifiPassword.c_str());
-
+  // Switch networks only after this response is out; the AP (if up) stays up
+  // until the new network connects, so wrong credentials can't strand us.
   sendJsonResponse(200, "ok");
+  WifiMgr.requestReconnect();
 }
 
 void handleSystemMqttPost() {
-  sendCorsHeaders();
-  if (!checkApiAuth()) return;
-
   JsonDocument doc;
   if (!parseJsonBody(doc)) return;
 
@@ -220,16 +190,16 @@ void handleSystemMqttPost() {
     Mqtt.setServer(doc["server"].as<const char*>(), port);
   }
 
-  const char* user = doc["user"] | Mqtt.getUser().c_str();
-  const char* password = doc["password"] | "";
+  // The GUI never receives the stored password, so a request without one
+  // keeps it instead of clearing it.
   if (doc["user"].is<const char*>() || doc["password"].is<const char*>()) {
-    Mqtt.setCredentials(user, password);
+    String user = doc["user"] | Mqtt.getUser().c_str();
+    String password = doc["password"] | Mqtt.getPassword().c_str();
+    Mqtt.setCredentials(user.c_str(), password.c_str());
   }
 
   saveSettings();
-
-  Mqtt.disconnect();
-  if (Mqtt.getEnabled()) Mqtt.begin();
+  Mqtt.reconfigure();
 
   sendJsonResponse(200, "ok");
 }

@@ -3,14 +3,21 @@
  * 
  * This file contains all configurable parameters for the DripDrop irrigation system.
  * 
- * For local/private settings (WiFi credentials, etc.), create a file called
- * 'config_local.h' with your overrides. It will be included if it exists.
+ * For local/private overrides, create 'src/config_local.h' (gitignored) and
+ * #define any of the #ifndef-guarded macros below (AP_SSID, API_KEY,
+ * TIMEZONE_POSIX, ...). It is included first, so its values replace the
+ * defaults. The constexpr settings can only be changed here.
  */
 
 #ifndef DRIPDROP_CONFIG_H
 #define DRIPDROP_CONFIG_H
 
 #include <Arduino.h>
+
+// Local overrides first, so the #ifndef defaults below don't redefine them.
+#if __has_include("config_local.h")
+  #include "config_local.h"
+#endif
 
 // =============================================================================
 // WiFi Configuration
@@ -27,13 +34,25 @@
 
 // WiFi connection settings
 constexpr uint8_t WIFI_CONNECT_TIMEOUT_SEC = 30;
-constexpr unsigned long WIFI_RECONNECT_INTERVAL_MS = 30000;  // Check every 30 seconds
+
+// Station link down this long while running -> raise the fallback AP too
+constexpr unsigned long WIFI_AP_FALLBACK_MS = 120000;
+
+// While the fallback AP is up, retry the station this often (skipped while a
+// client is connected to the AP)
+constexpr unsigned long WIFI_STA_RETRY_INTERVAL_MS = 60000;
+
+// ...but retry at least this often even with AP clients, so a phone that
+// auto-joins the AP and stays can't keep the device off the network for good
+constexpr unsigned long WIFI_STA_FORCED_RETRY_MS = 600000;
 
 // =============================================================================
 // Network Configuration
 // =============================================================================
 
-// mDNS hostname (accessible as hostname.local)
+// mDNS hostname (accessible as hostname.local) when the device name gives none.
+// Normally the hostname is derived from the device name, so several devices on
+// one network don't collide.
 constexpr const char* MDNS_HOSTNAME = "dripdrop";
 
 // Web server port
@@ -72,8 +91,12 @@ constexpr unsigned long DISCOVERY_HEARTBEAT_INTERVAL_MS = 15000;
   #define MQTT_PASSWORD ""
 #endif
 
-// Non-blocking reconnect interval
-constexpr unsigned long MQTT_RECONNECT_INTERVAL_MS = 15000;
+// Reconnect backoff: starts at the interval and doubles per failed attempt up
+// to the max. Each attempt blocks loop() for at most MQTT_CONNECT_TIMEOUT_SEC
+// (DNS lookups of the broker run on the network worker).
+constexpr unsigned long MQTT_RECONNECT_INTERVAL_MS     = 15000;
+constexpr unsigned long MQTT_RECONNECT_MAX_INTERVAL_MS = 300000;
+constexpr uint8_t       MQTT_CONNECT_TIMEOUT_SEC       = 2;
 
 // Periodic full-state publish interval
 constexpr unsigned long MQTT_STATE_INTERVAL_MS = 60000;
@@ -153,6 +176,10 @@ constexpr time_t MIN_VALID_UNIX_TIME = 1000000000;
 // Maximum timer duration in seconds (default: 24 hours)
 constexpr uint32_t MAX_TIMER_DURATION_SEC = 86400;
 
+// Default failsafe for manual ON (REST/MQTT): the relay turns itself off after
+// this many seconds. Configurable via /system/relays; 0 = no limit.
+constexpr uint32_t DEFAULT_MANUAL_MAX_ON_SEC = 3600;
+
 // Maximum scenario action duration in seconds (default: 4 hours)
 constexpr uint16_t MAX_SCENARIO_DURATION_SEC = 14400;
 
@@ -167,11 +194,12 @@ constexpr uint16_t SCENARIO_MAX_UID_LEN     = 32;
 // lives in RAM (ScenarioManager::_doc), so this caps its heap footprint.
 constexpr size_t   SCENARIOS_MAX_JSON_BYTES = 16384;
 
-// callUrl action limits
-constexpr uint8_t  CALL_URL_QUEUE_SIZE      = 4;
-// connect + handshake + read are kept under WATCHDOG_TIMEOUT_MS so a single
-// slow/unreachable host can't trip the task watchdog; drainCallUrlQueue() also
-// pets the watchdog per request. (DNS resolution is not covered by these.)
+// Pending jobs (callUrl requests, DNS lookups) for the background network
+// worker; further jobs are dropped while it is full.
+constexpr uint8_t  NET_WORKER_QUEUE_SIZE    = 8;
+
+// callUrl action limits. Requests run on the network worker task, so these
+// bound how long one slow host holds up the requests queued behind it.
 constexpr uint32_t CALL_URL_CONNECT_TIMEOUT_MS   = 2000;
 constexpr uint32_t CALL_URL_HANDSHAKE_TIMEOUT_SEC = 3;
 constexpr uint32_t CALL_URL_TIMEOUT_MS      = 2500;
@@ -239,7 +267,7 @@ constexpr unsigned long DISPLAY_UPDATE_INTERVAL_MS = 1000;
 // Version Information
 // =============================================================================
 
-#define FIRMWARE_VERSION "4.7.1"
+#define FIRMWARE_VERSION "4.7.5"
 #define FIRMWARE_NAME "DripDrop"
 
 // =============================================================================
@@ -265,13 +293,5 @@ constexpr const char* SETTINGS_FILE = "/settings.json";
 
 // LittleFS file for custom relay names
 constexpr const char* RELAY_NAMES_FILE = "/relay_names.json";
-
-// =============================================================================
-// Include local overrides if available
-// =============================================================================
-
-#if __has_include("config_local.h")
-  #include "config_local.h"
-#endif
 
 #endif // DRIPDROP_CONFIG_H

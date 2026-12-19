@@ -25,6 +25,11 @@ COPY data/ ./data/
 # Overlay React build output into data/webapp/ for LittleFS packaging
 COPY --from=webapp /webapp/dist/ ./data/webapp/
 
+# Pre-compress text assets (the device serves <file>.gz with
+# Content-Encoding: gzip). gzip replaces each original, saving flash too.
+RUN find data/webapp -type f \( -name '*.html' -o -name '*.js' -o -name '*.css' \
+      -o -name '*.svg' -o -name '*.json' \) -exec gzip -9 -n {} +
+
 # Build firmware binary
 RUN pio run -e esp32dev
 

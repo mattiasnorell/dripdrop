@@ -9,18 +9,12 @@
 #include "modules.h"
 
 void handleModuleList() {
-  sendCorsHeaders();
-  if (!checkApiAuth()) return;
-
   String output;
   Modules.serializeRegistered(output);
   server.send(200, "application/json", output);
 }
 
 void handleModuleScan() {
-  sendCorsHeaders();
-  if (!checkApiAuth()) return;
-
   Modules.scanModules();
   String output;
   Modules.serializeScan(output);
@@ -28,9 +22,6 @@ void handleModuleScan() {
 }
 
 void handleModuleRegister() {
-  sendCorsHeaders();
-  if (!checkApiAuth()) return;
-
   String uid = server.pathArg(0);
   if (!Modules.registerModule(uid.c_str())) {
     sendJsonError(409, "Already registered or not found in last scan");
@@ -40,9 +31,6 @@ void handleModuleRegister() {
 }
 
 void handleModuleRemove() {
-  sendCorsHeaders();
-  if (!checkApiAuth()) return;
-
   String uid = server.pathArg(0);
   if (!Modules.removeModule(uid.c_str())) {
     sendJsonError(404, "Not found");
@@ -52,9 +40,6 @@ void handleModuleRemove() {
 }
 
 void handleModuleUpdate() {
-  sendCorsHeaders();
-  if (!checkApiAuth()) return;
-
   String uid = server.pathArg(0);
 
   JsonDocument doc;
@@ -98,9 +83,6 @@ void handleModuleUpdate() {
 }
 
 void handleModuleCommand() {
-  sendCorsHeaders();
-  if (!checkApiAuth()) return;
-
   String uid = server.pathArg(0);
   uint8_t addr = Modules.addrForUid(uid.c_str());
   if (addr == 0) {
@@ -117,7 +99,7 @@ void handleModuleCommand() {
   }
 
   uint8_t cmd = doc["cmd"].as<int>();
-  if (!Modules.commandModule(addr, cmd)) {
+  if (!Modules.commandModule(uid.c_str(), cmd)) {
     sendJsonError(422, "Command failed");
     return;
   }
@@ -126,9 +108,6 @@ void handleModuleCommand() {
 }
 
 void handleModuleReading() {
-  sendCorsHeaders();
-  if (!checkApiAuth()) return;
-
   String uid = server.pathArg(0);
   uint8_t addr = Modules.addrForUid(uid.c_str());
   if (addr == 0) {

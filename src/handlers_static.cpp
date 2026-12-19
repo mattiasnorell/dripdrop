@@ -23,33 +23,32 @@ static const char* getContentType(const String& path) {
 
 static constexpr const char* WEBAPP_DIR = "/webapp";
 
-// Try .gz variant first, then uncompressed. Returns true if the file was sent.
-// Files are stored under WEBAPP_DIR on LittleFS; path is the request URI.
+// Open a regular file (not a directory); returns a falsy File otherwise.
+// A single open() instead of exists() + open(): exists() opens the file too.
+static File openFile(const String& fsPath) {
+  File f = LittleFS.open(fsPath, "r");
+  if (f && f.isDirectory()) return File();
+  return f;
+}
+
+// Serve path (the request URI) from WEBAPP_DIR on LittleFS, preferring a
+// pre-compressed "<file>.gz" (the build gzips the webapp). Returns true if the
+// file was sent.
 static bool serveFile(const String& path) {
-  String fsPath = String(WEBAPP_DIR) + path;
-  /*String gzPath = fsPath + ".gz";
-  if (LittleFS.exists(gzPath)) {
-    File f = LittleFS.open(gzPath, "r");
-    if (f) {
-      server.sendHeader("Content-Encoding", "gzip");
-      server.sendHeader("Cache-Control",
-        path == "/index.html" ? "no-cache" : "public, max-age=31536000, immutable");
-      server.streamFile(f, getContentType(path));
-      f.close();
-      return true;
-    }
-  }*/
-  if (LittleFS.exists(fsPath)) {
-    File f = LittleFS.open(fsPath, "r");
-    if (f) {
-      server.sendHeader("Cache-Control",
-        path == "/index.html" ? "no-cache" : "public, max-age=31536000, immutable");
-      server.streamFile(f, getContentType(path));
-      f.close();
-      return true;
-    }
-  }
-  return false;
+  const String fsPath = String(WEBAPP_DIR) + path;
+  File f = openFile(fsPath + ".gz");
+  if (!f) f = openFile(fsPath);
+  if (!f) return false;
+
+  // Hashed asset names change on every build, so everything but index.html
+  // can be cached forever.
+  server.sendHeader("Cache-Control",
+    path == "/index.html" ? "no-cache" : "public, max-age=31536000, immutable");
+  // streamFile() adds Content-Encoding: gzip itself when the file name ends
+  // in .gz; the content type comes from the uncompressed name.
+  server.streamFile(f, getContentType(path));
+  f.close();
+  return true;
 }
 
 // GET / — try LittleFS index.html, fall back to PROGMEM provisioning form
@@ -69,6 +68,12 @@ void handleStaticFile() {
   }
 
   String path = server.uri();
+  // Only files under WEBAPP_DIR are public; "/../settings.json" must not
+  // reach the config files (they hold the WiFi/MQTT passwords).
+  if (path.indexOf("..") >= 0) {
+    sendJsonError(404, "Not Found");
+    return;
+  }
   if (serveFile(path)) return;
 
   // Known asset extensions that don't exist → 404 (not a SPA route)

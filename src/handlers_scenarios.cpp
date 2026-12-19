@@ -10,18 +10,22 @@
 #include <time.h>
 
 void handleScenarioList() {
-  sendCorsHeaders();
-  if (!checkApiAuth()) return;
-
-  String output;
-  Scenarios.serialize(output);
-  server.send(200, "application/json", output);
+  // Streamed as chunks, one scenario at a time, so the whole list (up to
+  // SCENARIOS_MAX_JSON_BYTES) is never built in RAM at once.
+  server.setContentLength(CONTENT_LENGTH_UNKNOWN);
+  server.send(200, "application/json", "");
+  server.sendContent("[");
+  bool first = true;
+  Scenarios.serializeEach([&first](const String& json) {
+    if (!first) server.sendContent(",");
+    first = false;
+    server.sendContent(json);
+  });
+  server.sendContent("]");
+  server.sendContent("");  // terminating chunk
 }
 
 void handleScenarioAdd() {
-  sendCorsHeaders();
-  if (!checkApiAuth()) return;
-
   JsonDocument doc;
   if (!parseJsonBody(doc)) return;
 
@@ -49,9 +53,6 @@ void handleScenarioAdd() {
 }
 
 void handleScenarioUpdate() {
-  sendCorsHeaders();
-  if (!checkApiAuth()) return;
-
   String id = server.pathArg(0);
 
   JsonDocument doc;
@@ -73,9 +74,6 @@ void handleScenarioUpdate() {
 }
 
 void handleScenarioDelete() {
-  sendCorsHeaders();
-  if (!checkApiAuth()) return;
-
   String id = server.pathArg(0);
 
   if (!Scenarios.remove(id.c_str())) {
@@ -90,9 +88,6 @@ void handleScenarioDelete() {
 }
 
 void handleScenarioRun() {
-  sendCorsHeaders();
-  if (!checkApiAuth()) return;
-
   String id = server.pathArg(0);
 
   if (!Scenarios.run(id.c_str(), time(nullptr))) {

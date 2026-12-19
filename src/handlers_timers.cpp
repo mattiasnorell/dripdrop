@@ -11,9 +11,6 @@
 #include <time.h>
 
 void handleTimerGet() {
-  sendCorsHeaders();
-  if (!checkApiAuth()) return;
-
   time_t now = time(nullptr);
 
   JsonDocument doc;
@@ -39,15 +36,8 @@ void handleTimerGet() {
 }
 
 void handleTimerPost() {
-  sendCorsHeaders();
-  if (!checkApiAuth()) return;
-
-  uint8_t relayId = server.pathArg(0).toInt();
-
-  if (!Relays.isValidId(relayId)) {
-    sendJsonError(404, "Relay not found");
-    return;
-  }
+  uint8_t relayId;
+  if (!pathRelayId(relayId)) return;
 
   JsonDocument doc;
   if (!parseJsonBody(doc)) return;
@@ -61,7 +51,7 @@ void handleTimerPost() {
 
   if (duration == 0 || duration > MAX_TIMER_DURATION_SEC) {
     char msg[64];
-    snprintf(msg, sizeof(msg), "Duration must be 1-%lu seconds", MAX_TIMER_DURATION_SEC);
+    snprintf(msg, sizeof(msg), "Duration must be 1-%lu seconds", (unsigned long)MAX_TIMER_DURATION_SEC);
     sendJsonError(400, msg);
     return;
   }
@@ -75,15 +65,8 @@ void handleTimerPost() {
 }
 
 void handleTimerAbort() {
-  sendCorsHeaders();
-  if (!checkApiAuth()) return;
-
-  uint8_t relayId = server.pathArg(0).toInt();
-
-  if (!Relays.isValidId(relayId)) {
-    sendJsonError(404, "Relay not found");
-    return;
-  }
+  uint8_t relayId;
+  if (!pathRelayId(relayId)) return;
 
   Timers.abort(relayId);
   sendJsonResponse(200, "ok");

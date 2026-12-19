@@ -9,81 +9,54 @@
 #include "scenarios.h"
 #include "modules.h"
 
-bool ScenarioManager::evaluateConditions(const JsonArray &conditions, const struct tm *timeInfo, time_t now,
+bool ScenarioManager::evaluateConditions(const std::vector<Condition> &conditions, const struct tm *timeInfo,
                                          SensorCacheEntry *cache, uint8_t &cacheCount) const
 {
-  for (JsonObject cond : conditions)
-  {
-    const char *type = cond[SKey::TYPE];
-    if (!type)
-      return false; // Malformed condition — fail safe (never deref a null type)
+  const int nowMins = timeInfo->tm_hour * 60 + timeInfo->tm_min;
 
-    if (strcmp(type, SVal::TIME) == 0)
+  for (const Condition &c : conditions)
+  {
+    switch (c.type)
     {
-      int hour = cond[SKey::HOUR];
-      int minute = cond[SKey::MINUTE];
-      if (timeInfo->tm_hour != hour || timeInfo->tm_min != minute)
-      {
+    case ConditionType::TIME:
+      if (nowMins != c.startMin)
         return false;
-      }
-    }
-    else if (strcmp(type, SVal::TIME_RANGE) == 0)
+      break;
+
+    case ConditionType::TIME_RANGE:
     {
       // Start-inclusive, end-exclusive window in minutes-of-day. When start >=
       // end the window wraps past midnight (e.g. 22:00-06:00). This is a gate:
       // the engine's edge detection fires the scenario once on window entry.
-      int startMins = (int)cond[SKey::START_HOUR] * 60 + (int)cond[SKey::START_MINUTE];
-      int endMins = (int)cond[SKey::END_HOUR] * 60 + (int)cond[SKey::END_MINUTE];
-      int nowMins = timeInfo->tm_hour * 60 + timeInfo->tm_min;
-      bool inRange = (startMins < endMins)
-                         ? (nowMins >= startMins && nowMins < endMins)
-                         : (nowMins >= startMins || nowMins < endMins);
+      bool inRange = (c.startMin < c.endMin)
+                         ? (nowMins >= c.startMin && nowMins < c.endMin)
+                         : (nowMins >= c.startMin || nowMins < c.endMin);
       if (!inRange)
-      {
         return false;
-      }
+      break;
     }
-    else if (strcmp(type, SVal::DAY_OF_WEEK) == 0)
-    {
-      JsonArray days = cond[SKey::DAYS];
-      int wday = timeInfo->tm_wday; // 0=Sun, 6=Sat
-      if (!days[wday].as<bool>())
-      {
-        return false;
-      }
-    }
-    else if (strcmp(type, SVal::SENSOR_VALUE) == 0)
-    {
-      const char *sensorId = cond[SKey::SENSOR_ID];
-      const char *op = cond[SKey::OPERATOR];
-      float threshold = cond[SKey::VALUE].as<float>();
 
-      uint8_t addr = Modules.addrForUid(sensorId);
+    case ConditionType::DAY_OF_WEEK:
+      if (!(c.days & (1 << timeInfo->tm_wday))) // tm_wday: 0=Sun, 6=Sat
+        return false;
+      break;
+
+    case ConditionType::SENSOR_VALUE:
+    {
+      uint8_t addr = Modules.addrForUid(c.sensorId.c_str());
       if (addr == 0)
         return false;
       float reading;
       if (!readSensorCached(addr, reading, cache, cacheCount))
         return false;
 
-      if (strcmp(op, SVal::OP_GT) == 0)
-      {
-        if (!(reading > threshold))
-          return false;
-      }
-      else if (strcmp(op, SVal::OP_LT) == 0)
-      {
-        if (!(reading < threshold))
-          return false;
-      }
-      else if (strcmp(op, SVal::OP_EQ) == 0)
-      {
-        if (reading != threshold)
-          return false;
-      }
+      bool pass = (c.op == CompareOp::GT)   ? reading > c.value
+                  : (c.op == CompareOp::LT) ? reading < c.value
+                                            : reading == c.value;
+      if (!pass)
+        return false;
+      break;
     }
-    else
-    {
-      return false; // Unknown condition type — fail safe
     }
   }
 

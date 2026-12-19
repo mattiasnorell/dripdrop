@@ -4,7 +4,11 @@
 
 #include "modules.h"
 #include "mqtt.h"
+#include "storage.h"
 #include <LittleFS.h>
+#if defined(ESP32)
+#include <esp_task_wdt.h>
+#endif
 
 ModuleManager Modules;
 
@@ -50,6 +54,12 @@ uint8_t ModuleManager::scanModules()
 
     if (addr == LCD_I2C_ADDR)
       continue;
+
+#if defined(ESP32)
+    // A stuck bus makes every probe wait out the 100 ms Wire timeout; across
+    // 112 addresses that exceeds the task watchdog.
+    esp_task_wdt_reset();
+#endif
 
     Descriptor desc;
     if (!scanAddress(addr, desc))
@@ -301,14 +311,15 @@ bool ModuleManager::setPublish(const char* uid, bool enabled, bool persist)
   return true;
 }
 
-bool ModuleManager::commandModule(uint8_t addr, uint8_t cmd)
+bool ModuleManager::commandModule(const char *uid, uint8_t cmd)
 {
   uint8_t idx;
-  if (!findRegisteredByAddr(addr, idx) || _registered[idx].role != ROLE_DRIVER)
+  if (!findRegistered(uid, idx) || _registered[idx].role != ROLE_DRIVER)
   {
-    DEBUG_PRINTF("[MODULE] commandModule: 0x%02X is not a registered driver\n", addr);
+    DEBUG_PRINTF("[MODULE] commandModule: uid=%s is not a registered driver\n", uid);
     return false;
   }
+  const uint8_t addr = _registered[idx].addr;
 
   Wire.beginTransmission(addr);
   Wire.write(CMD_DO_ACTION);
@@ -421,14 +432,11 @@ void ModuleManager::save()
     if (!m.publish) obj["publish"] = false;  // omit default (true) to keep file compact
   }
 
-  File f = LittleFS.open(MODULES_FILE, "w");
-  if (!f)
+  if (!writeJsonAtomic(MODULES_FILE, doc.as<JsonVariantConst>()))
   {
-    DEBUG_PRINTLN(F("[MODULE] Failed to open modules.json for write"));
+    DEBUG_PRINTLN(F("[MODULE] Failed to save modules.json"));
     return;
   }
-  serializeJson(doc, f);
-  f.close();
 
   DEBUG_PRINTF("[MODULE] Saved %d registered module(s)\n", _registeredCount);
 
@@ -444,19 +452,6 @@ bool ModuleManager::findRegistered(const char *uid, uint8_t &outIndex) const
   for (uint8_t i = 0; i < _registeredCount; i++)
   {
     if (strcmp(_registered[i].uid, uid) == 0)
-    {
-      outIndex = i;
-      return true;
-    }
-  }
-  return false;
-}
-
-bool ModuleManager::findRegisteredByAddr(uint8_t addr, uint8_t &outIndex) const
-{
-  for (uint8_t i = 0; i < _registeredCount; i++)
-  {
-    if (_registered[i].addr == addr)
     {
       outIndex = i;
       return true;

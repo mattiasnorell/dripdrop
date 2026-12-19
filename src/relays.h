@@ -87,8 +87,25 @@ public:
    */
   bool setCustomName(uint8_t index, const char* name);
 
+  /**
+   * Called with the 1-based relay ID whenever a relay's state or owner
+   * changes (and on notifyChanged()). Lets MQTT report every change from one
+   * place instead of each caller remembering to publish.
+   */
+  using ChangeHandler = void (*)(uint8_t relayId);
+  void onChange(ChangeHandler handler) { _onChange = handler; }
+
+  /**
+   * Report relay `index` to the change handler without changing it — for
+   * changes the relay itself doesn't see, such as its timer starting or ending.
+   */
+  void notifyChanged(uint8_t index) const {
+    if (_onChange && isValidIndex(index)) _onChange(index + 1);
+  }
+
 private:
   Relay _relays[NUM_RELAYS];
+  ChangeHandler _onChange = nullptr;
   
   /**
    * Write to relay hardware

@@ -161,15 +161,15 @@ public:
   bool readModule(uint8_t addr, SensorResponse& out);
 
   /**
-   * Send CMD_DO_ACTION + cmd to a driver module at addr. Fire-and-forget —
-   * only the I²C ACK is checked. Returns false if addr is not a registered
+   * Send CMD_DO_ACTION + cmd to a registered driver module. Fire-and-forget —
+   * only the I²C ACK is checked. Returns false if uid is not a registered
    * driver or the I²C transmission is not acknowledged.
    *
-   * @param addr  I²C address of the driver module.
+   * @param uid   UID of the driver module.
    * @param cmd   Action byte interpreted by the module firmware.
-   * @return true on ACK; false on NACK or role mismatch.
+   * @return true on ACK; false on NACK, unknown uid or role mismatch.
    */
-  bool commandModule(uint8_t addr, uint8_t cmd);
+  bool commandModule(const char* uid, uint8_t cmd);
 
   /**
    * Serialize the most recent scanModules() results as a JSON array.
@@ -248,7 +248,6 @@ private:
   // ---- Lookup helpers -------------------------------------------------
 
   bool findRegistered(const char* uid, uint8_t& outIndex) const;
-  bool findRegisteredByAddr(uint8_t addr, uint8_t& outIndex) const;
   bool findDiscovered(const char* uid, uint8_t& outIndex) const;
 };
 

@@ -15,8 +15,6 @@
 // --- Firmware ---
 
 void handleOtaUploadComplete() {
-  sendCorsHeaders();
-  if (!checkApiAuth()) return;
   if (Update.hasError()) {
     esp_task_wdt_add(NULL);
     sendJsonResponse(500, "update failed");
@@ -60,8 +58,6 @@ void handleOtaUpload() {
 // --- Filesystem image ---
 
 void handleOtaFsUploadComplete() {
-  sendCorsHeaders();
-  if (!checkApiAuth()) return;
   if (Update.hasError()) {
     LittleFS.begin(true);   // remount so the device stays usable
     esp_task_wdt_add(NULL);

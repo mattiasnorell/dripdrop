@@ -2,13 +2,17 @@
  * DripDrop - Config Export/Import Handlers
  *
  * GET  /config/export  — returns all config files bundled as one JSON object.
+ *                        Passwords (WiFi, MQTT) are left out.
  * POST /config/import  — restores config files from a bundled JSON, then reboots.
+ *                        Passwords missing from it are kept from this device.
  */
 
 #include "api_utils.h"
 #include "config.h"
 #include "scenarios.h"
 #include "modules.h"
+#include "storage.h"
+#include "mqtt.h"
 #include <LittleFS.h>
 
 static void loadFileIntoDoc(JsonDocument& out, const char* key, const char* path) {
@@ -24,14 +28,16 @@ static void loadFileIntoDoc(JsonDocument& out, const char* key, const char* path
 }
 
 void handleConfigExport() {
-  sendCorsHeaders();
-  if (!checkApiAuth()) return;
-
   JsonDocument doc;
   loadFileIntoDoc(doc, "settings",   SETTINGS_FILE);
   loadFileIntoDoc(doc, "scenarios",  SCENARIOS_FILE);
   loadFileIntoDoc(doc, "modules",    MODULES_FILE);
   loadFileIntoDoc(doc, "relayNames", RELAY_NAMES_FILE);
+
+  // Secrets stay on the device; import puts them back (see below).
+  JsonObject settings = doc["settings"];
+  settings.remove("wifiPassword");
+  settings.remove("mqttPassword");
 
   String output;
   serializeJson(doc, output);
@@ -39,11 +45,24 @@ void handleConfigExport() {
 }
 
 void handleConfigImport() {
-  sendCorsHeaders();
-  if (!checkApiAuth()) return;
-
   JsonDocument doc;
   if (!parseJsonBody(doc, MAX_CONFIG_IMPORT_BODY_LEN)) return;
+
+  // Exports carry no passwords. Keep this device's own where the backup
+  // points at the same network / broker, so restoring a backup to the device
+  // it came from doesn't log it out of WiFi and MQTT.
+  JsonObject settings = doc["settings"];
+  if (!settings.isNull()) {
+    if (!settings["wifiPassword"].is<const char*>() && wifiPassword.length() > 0 &&
+        wifiSsid == (settings["wifiSsid"] | "")) {
+      settings["wifiPassword"] = wifiPassword;
+    }
+    if (!settings["mqttPassword"].is<const char*>() && Mqtt.getPassword().length() > 0 &&
+        Mqtt.getServer() == (settings["mqttServer"] | "") &&
+        Mqtt.getUser() == (settings["mqttUser"] | "")) {
+      settings["mqttPassword"] = Mqtt.getPassword();
+    }
+  }
 
   struct { const char* key; const char* path; } files[] = {
     {"settings",   SETTINGS_FILE},
@@ -54,10 +73,7 @@ void handleConfigImport() {
 
   for (auto& entry : files) {
     if (doc[entry.key].isNull()) continue;
-    File f = LittleFS.open(entry.path, "w");
-    if (!f) continue;
-    serializeJson(doc[entry.key], f);
-    f.close();
+    writeJsonAtomic(entry.path, doc[entry.key]);
   }
 
   sendJsonResponse(200, "Rebooting...");

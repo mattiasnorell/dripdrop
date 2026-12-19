@@ -1,11 +1,8 @@
 /**
  * DripDrop - Embedded HTML Template
  *
- * This file contains the HTML template for the web interface.
- * It's stored in PROGMEM to save RAM on the ESP32.
- *
- * To use this, uncomment the include in dripdrop.ino and
- * add a route handler that serves this content.
+ * Minimal WiFi provisioning page, stored in PROGMEM. handlers_static.cpp
+ * serves it when no webapp has been uploaded to LittleFS yet.
  */
 
 #ifndef DRIPDROP_APPHTML_H

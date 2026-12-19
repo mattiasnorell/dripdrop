@@ -18,7 +18,7 @@
  *
  * Requires Arduino ESP32 core v2.x+ (for UriBraces path parameter support).
  *
- * @version 4.5.1
+ * @version 4.7.1
  */
 
 #include <Arduino.h>
@@ -28,7 +28,6 @@
 #include <ArduinoJson.h>
 #include <time.h>
 #include <esp_task_wdt.h>
-#include <atomic>
 #include <LittleFS.h>
 
 #include "config.h"
@@ -43,6 +42,9 @@
 #include "display.h"
 #include "routes.h"
 #include "DeviceDiscovery.h"
+#include "storage.h"
+#include "wifi_manager.h"
+#include "net_worker.h"
 
 // =============================================================================
 // Global Objects
@@ -55,10 +57,10 @@ WebServer server(HTTP_PORT);
 // =============================================================================
 
 static unsigned long lastScenarioCheck = 0;
-static unsigned long lastWifiCheck = 0;
-std::atomic<bool> ntpSynced{ false };
+bool ntpSynced = false;
 bool apMode = false;
 String deviceName = "dripdrop";
+String hostname = MDNS_HOSTNAME;
 String wifiSsid = "";
 String wifiPassword = "";
 
@@ -66,12 +68,10 @@ String wifiPassword = "";
 // Forward Declarations — Setup & Loop Helpers
 // =============================================================================
 
-void setupWiFi();
 void setupMdns();
 void setupNtp();
 void setupWatchdog();
 void loadSettings();
-void checkWiFiConnection();
 
 // HTTP route registration + handler declarations live in routes.cpp / routes.h.
 
@@ -91,9 +91,15 @@ void setup() {
     DEBUG_PRINTLN(F("LittleFS mount failed!"));
   } else {
     DEBUG_PRINTLN(F("LittleFS mounted"));
+    // Complete any config write a power cut interrupted, before loading.
+    for (const char* path : { SETTINGS_FILE, SCENARIOS_FILE, MODULES_FILE, RELAY_NAMES_FILE }) {
+      restoreInterruptedWrite(path);
+    }
   }
 
   Relays.begin();
+  // Every relay change (API, MQTT, timer, scenario) is reported from here.
+  Relays.onChange([](uint8_t relayId) { Mqtt.publishRelayState(relayId); });
   Timers.begin();
   Scenarios.begin();
   Modules.begin();
@@ -102,7 +108,8 @@ void setup() {
   Mqtt.begin();
 
   setupWatchdog();
-  setupWiFi();
+  netWorkerBegin();
+  WifiMgr.begin();
   setupMdns();
   setupNtp();
 
@@ -137,10 +144,7 @@ void loop() {
 
   Discovery.handle(now);
 
-  if (now - lastWifiCheck >= WIFI_RECONNECT_INTERVAL_MS) {
-    lastWifiCheck = now;
-    checkWiFiConnection();
-  }
+  WifiMgr.loop(now);
 
   if (now - lastScenarioCheck >= SCENARIO_CHECK_INTERVAL_MS) {
     lastScenarioCheck = now;
@@ -153,7 +157,9 @@ void loop() {
   // configured in setupNtp(); no periodic action is required here.
 
   Scenarios.maybeSave(now);
-  Scenarios.drainCallUrlQueue();
+  // A reconnect attempt can block for several seconds (connect + CONNACK
+  // wait); give it a full watchdog period of its own.
+  esp_task_wdt_reset();
   Mqtt.loop(now);
 
   static unsigned long lastDisplayMs = 0;
@@ -163,13 +169,16 @@ void loop() {
     // Rebuild the IP/host string only when the connection state changes —
     // toString() allocates a String, so we avoid doing it every second.
     static String displayIp;
+    static String ipHostname;
     static bool ipApMode = true;
     static wl_status_t ipWifiStatus = (wl_status_t)0xFF;
     wl_status_t st = WiFi.status();
-    if (displayIp.length() == 0 || apMode != ipApMode || st != ipWifiStatus) {
+    if (displayIp.length() == 0 || apMode != ipApMode || st != ipWifiStatus ||
+        ipHostname != hostname) {
       ipApMode = apMode;
       ipWifiStatus = st;
-      displayIp = apMode ? String(MDNS_HOSTNAME) + ".local"
+      ipHostname = hostname;
+      displayIp = apMode ? hostname + ".local"
                          : WiFi.localIP().toString();
     }
     Display.update(currentTime, apMode, displayIp);
@@ -182,57 +191,40 @@ void loop() {
 // Setup Functions
 // =============================================================================
 
-void setupWiFi() {
-  if (wifiSsid.length() == 0) {
-    DD_DEBUG_WIFI("No WiFi credentials configured, starting AP mode\n");
-    apMode = true;
-    WiFi.mode(WIFI_AP);
-    WiFi.softAP(AP_SSID, AP_PASSWORD);
-    DD_DEBUG_WIFI("AP started: %s\n", AP_SSID);
-    DD_DEBUG_WIFI("AP IP: %s\n", WiFi.softAPIP().toString().c_str());
-    return;
+
+// Hostname for a device name: lowercase a-z, 0-9 and '-' (anything else
+// becomes '-', runs collapse), no leading/trailing '-', at most 63 chars.
+// Falls back to MDNS_HOSTNAME if nothing usable is left.
+static String hostnameFromName(const String& name) {
+  String host;
+  host.reserve(name.length());
+  for (size_t i = 0; i < name.length() && host.length() < 63; i++) {
+    char c = tolower(static_cast<unsigned char>(name[i]));
+    bool ok = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9');
+    if (ok) {
+      host += c;
+    } else if (host.length() > 0 && !host.endsWith("-")) {
+      host += '-';
+    }
   }
-
-  DD_DEBUG_WIFI("Connecting to %s", wifiSsid.c_str());
-
-  WiFi.mode(WIFI_STA);
-  WiFi.setAutoReconnect(true);
-  WiFi.persistent(true);
-  WiFi.begin(wifiSsid.c_str(), wifiPassword.c_str());
-
-  uint8_t attempts = 0;
-  while (WiFi.status() != WL_CONNECTED && attempts < WIFI_CONNECT_TIMEOUT_SEC) {
-    esp_task_wdt_reset();
-    delay(1000);
-    DEBUG_PRINT(".");
-    attempts++;
-  }
-  DEBUG_PRINTLN();
-
-  if (WiFi.status() == WL_CONNECTED) {
-    apMode = false;
-    DD_DEBUG_WIFI("Connected!\n");
-    DD_DEBUG_WIFI("IP: %s\n", WiFi.localIP().toString().c_str());
-    DD_DEBUG_WIFI("RSSI: %d dBm\n", WiFi.RSSI());
-  } else {
-    DD_DEBUG_WIFI("Connection failed, starting AP mode\n");
-    Mqtt.publishEvent(LogLevel::INFO, LogEvent::SYSTEM_WIFI_FAILED);
-    apMode = true;
-    WiFi.mode(WIFI_AP);
-    WiFi.softAP(AP_SSID, AP_PASSWORD);
-    DD_DEBUG_WIFI("AP started: %s\n", AP_SSID);
-  }
+  while (host.endsWith("-")) host.remove(host.length() - 1);
+  return host.length() > 0 ? host : String(MDNS_HOSTNAME);
 }
 
-
 void setupMdns() {
-  if (MDNS.begin(MDNS_HOSTNAME)) {
-    DEBUG_PRINTF("mDNS started: %s.local\n", MDNS_HOSTNAME);
+  hostname = hostnameFromName(deviceName);
+  if (MDNS.begin(hostname.c_str())) {
+    DEBUG_PRINTF("mDNS started: %s.local\n", hostname.c_str());
     MDNS.addService("http", "tcp", HTTP_PORT);
     MDNS.addService("dripdrop", "tcp", HTTP_PORT);
   } else {
     DEBUG_PRINTLN(F("mDNS failed to start"));
   }
+}
+
+void restartMdns() {
+  MDNS.end();
+  setupMdns();
 }
 
 static time_t buildTimestamp() {
@@ -290,15 +282,6 @@ void setupWatchdog() {
   }
 }
 
-void checkWiFiConnection() {
-  if (apMode) return;
-
-  if (WiFi.status() != WL_CONNECTED) {
-    DD_DEBUG_WIFI("Connection lost, reconnecting...\n");
-    WiFi.reconnect();
-  }
-}
-
 void loadSettings() {
   File file = LittleFS.open(SETTINGS_FILE, "r");
   if (!file) return;
@@ -311,6 +294,10 @@ void loadSettings() {
     if (doc["mqttServer"].is<const char*>()) Mqtt.setServer(doc["mqttServer"].as<const char*>(), doc["mqttPort"] | MQTT_PORT);
     if (doc["mqttUser"].is<const char*>())   Mqtt.setCredentials(doc["mqttUser"].as<const char*>(), doc["mqttPassword"] | "");
 
+    if (doc["manualMaxOnSec"].is<uint32_t>() && doc["manualMaxOnSec"].as<uint32_t>() <= MAX_TIMER_DURATION_SEC) {
+      Timers.setManualMaxOnSec(doc["manualMaxOnSec"].as<uint32_t>());
+    }
+
     if (doc["wifiSsid"].is<const char*>())     wifiSsid = doc["wifiSsid"].as<const char*>();
     if (doc["wifiPassword"].is<const char*>()) wifiPassword = doc["wifiPassword"].as<const char*>();
   }
@@ -319,9 +306,6 @@ void loadSettings() {
 }
 
 void saveSettings() {
-  File file = LittleFS.open(SETTINGS_FILE, "w");
-  if (!file) return;
-
   JsonDocument doc;
   doc["name"]     = deviceName;
 
@@ -333,9 +317,10 @@ void saveSettings() {
     if (Mqtt.getPassword().length() > 0) doc["mqttPassword"] = Mqtt.getPassword();
   }
 
+  doc["manualMaxOnSec"] = Timers.getManualMaxOnSec();
+
   if (wifiSsid.length() > 0)     doc["wifiSsid"]     = wifiSsid;
   if (wifiPassword.length() > 0) doc["wifiPassword"] = wifiPassword;
 
-  serializeJson(doc, file);
-  file.close();
+  writeJsonAtomic(SETTINGS_FILE, doc.as<JsonVariantConst>());
 }

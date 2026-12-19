@@ -3,6 +3,7 @@
  */
 
 #include "relays.h"
+#include "storage.h"
 #include <LittleFS.h>
 #include <ArduinoJson.h>
 
@@ -65,7 +66,8 @@ bool RelayController::setState(uint8_t index, bool on, RelaySource source) {
               relay.id, 
               on ? "ON" : "OFF", 
               static_cast<int>(relay.source));
-  
+
+  notifyChanged(index);
   return true;
 }
 
@@ -157,9 +159,6 @@ void RelayController::loadNames() {
 }
 
 void RelayController::saveNames() {
-  File file = LittleFS.open(RELAY_NAMES_FILE, "w");
-  if (!file) return;
-
   JsonDocument doc;
   for (uint8_t i = 0; i < NUM_RELAYS; i++) {
     if (_relays[i].customName[0] != '\0') {
@@ -169,6 +168,5 @@ void RelayController::saveNames() {
     }
   }
 
-  serializeJson(doc, file);
-  file.close();
+  writeJsonAtomic(RELAY_NAMES_FILE, doc.as<JsonVariantConst>());
 }

@@ -36,7 +36,7 @@ bool    ModuleManager::registerModule(const char*)          { return false; }
 bool    ModuleManager::removeModule(const char*)            { return false; }
 bool    ModuleManager::setCustomName(const char*, const char*, bool) { return true; }
 bool    ModuleManager::setUnit(const char*, const char*, bool)       { return true; }
-bool    ModuleManager::commandModule(uint8_t, uint8_t)         { return false; }
+bool    ModuleManager::commandModule(const char*, uint8_t)     { return false; }
 
 uint8_t ModuleManager::addrForUid(const char* uid) const {
   for (uint8_t i = 0; i < 8; i++) {
@@ -61,5 +61,4 @@ bool ModuleManager::scanAddress(uint8_t, Descriptor&)              { return fals
 void ModuleManager::load()                                          {}
 void ModuleManager::save()                                          {}
 bool ModuleManager::findRegistered(const char*, uint8_t&) const    { return false; }
-bool ModuleManager::findRegisteredByAddr(uint8_t, uint8_t&) const  { return false; }
 bool ModuleManager::findDiscovered(const char*, uint8_t&) const    { return false; }

@@ -9,7 +9,7 @@ services:
       - ./build:/output
     command: >
       sh -c "
-        mkdir -p /output/webapp &&
+        rm -rf /output/webapp && mkdir -p /output/webapp &&
         cp .pio/build/esp32dev/firmware.bin /output/firmware.bin &&
         cp .pio/build/esp32dev/littlefs.bin /output/littlefs.bin &&
         cp -r data/webapp/. /output/webapp/ &&

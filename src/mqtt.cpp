@@ -8,6 +8,7 @@
 #include "timers.h"
 #include "types.h"
 #include "modules.h"
+#include "net_worker.h"
 
 extern String deviceName;
 
@@ -42,7 +43,6 @@ void MqttManager::begin() {
   }
 
   _mqttClient.setClient(_wifiClient);
-  _mqttClient.setServer(_server.c_str(), _port);
   _mqttClient.setBufferSize(MQTT_BUFFER_SIZE);
   _mqttClient.setSocketTimeout(2);
   _mqttClient.setCallback([](char* topic, byte* payload, unsigned int length) {
@@ -75,9 +75,54 @@ void MqttManager::loop(unsigned long now) {
   }
 }
 
+// Resolve the broker without blocking: an IP literal is used as is; a
+// hostname is looked up on the network worker and cached. Returns false while
+// no address is known yet.
+bool MqttManager::brokerAddress(IPAddress& out) {
+  if (out.fromString(_server.c_str())) return true;
+
+  uint32_t ip = _resolvedIp.load();
+  if (ip != 0) {
+    out = ip;
+    return true;
+  }
+
+  if (!_resolving.exchange(true)) {
+    String host = _server;
+    uint32_t generation = _dnsGeneration.load();
+    bool queued = netWorkerPost([this, host, generation]() {
+      IPAddress result;
+      bool ok = WiFi.hostByName(host.c_str(), result);
+      if (generation == _dnsGeneration.load()) {
+        if (ok) _resolvedIp.store((uint32_t)result);
+        else _dnsFailed.store(true);
+      }
+      _resolving.store(false);
+    });
+    if (!queued) _resolving.store(false);
+  }
+  return false;
+}
+
 void MqttManager::reconnect(unsigned long now) {
-  if (now - _lastReconnectAttempt < MQTT_RECONNECT_INTERVAL_MS) return;
+  if (now - _lastReconnectAttempt < _reconnectDelay) return;
+
+  // A failed lookup counts as a failed attempt, so an unresolvable host is
+  // retried with backoff (checked before brokerAddress() starts a new one).
+  if (_dnsFailed.exchange(false)) {
+    DEBUG_PRINTF("[MQTT] Cannot resolve %s\n", _server.c_str());
+    backOff(now);
+    return;
+  }
+
+  IPAddress brokerIp;
+  if (!brokerAddress(brokerIp)) return;  // lookup in progress; check next loop()
+
   _lastReconnectAttempt = now;
+  _mqttClient.setServer(brokerIp, _port);
+  // Bounds the TCP connect (and later socket I/O) so a dead broker can only
+  // stall loop() briefly. WiFiClient's default connect timeout is 3 s.
+  _wifiClient.setTimeout(MQTT_CONNECT_TIMEOUT_SEC);
 
   String clientId = "dripdrop-" + deviceName;
   String willTopic = _topicPrefix + "/status";
@@ -96,6 +141,7 @@ void MqttManager::reconnect(unsigned long now) {
 
   if (connected) {
     DEBUG_PRINTLN(F("[MQTT] Connected"));
+    _reconnectDelay = MQTT_RECONNECT_INTERVAL_MS;
     publishAvailability();
     subscribe();
     publishAllRelayStates();
@@ -103,7 +149,16 @@ void MqttManager::reconnect(unsigned long now) {
     _lastStatePublish = now;
   } else {
     DEBUG_PRINTF("[MQTT] Connect failed, rc=%d\n", _mqttClient.state());
+    _resolvedIp.store(0);  // look the broker up again in case it moved
+    backOff(now);
   }
+}
+
+// Schedule the next attempt: 15 s, 30 s, 60 s, ... up to the max.
+void MqttManager::backOff(unsigned long now) {
+  _lastReconnectAttempt = now;
+  _reconnectDelay = _reconnectDelay == 0 ? MQTT_RECONNECT_INTERVAL_MS
+                                         : min(_reconnectDelay * 2, MQTT_RECONNECT_MAX_INTERVAL_MS);
 }
 
 void MqttManager::subscribe() {
@@ -152,13 +207,16 @@ void MqttManager::onMessage(char* topic, byte* payload, unsigned int length) {
     int8_t index = Relays.findByRelayId(relayId);
     if (index < 0) return;
 
+    // State changes are published by the Relays change hook. Note that
+    // publishing reuses PubSubClient's buffer, so `topic` is invalid after.
     if (strcasecmp(msg, "ON") == 0) {
-      Relays.setState(index, true, RelaySource::MANUAL);
+      Timers.manualOn(relayId);  // starts the failsafe auto-off if configured
     } else if (strcasecmp(msg, "OFF") == 0) {
       Timers.abort(relayId);
       Relays.setState(index, false, RelaySource::NONE);
+    } else {
+      publishRelayState(relayId);  // unknown command: echo the current state
     }
-    publishRelayState(relayId);
     return;
   }
 
@@ -177,7 +235,6 @@ void MqttManager::onMessage(char* topic, byte* payload, unsigned int length) {
         }
       }
     }
-    publishRelayState(relayId);
     return;
   }
 }
@@ -275,6 +332,10 @@ bool MqttManager::isConnected() const {
 }
 
 void MqttManager::setServer(const char* server, uint16_t port) {
+  if (_server != server) {
+    _dnsGeneration++;     // a lookup still in flight is for the old server
+    _resolvedIp.store(0);
+  }
   _server = server;
   _port = port;
 }
@@ -287,6 +348,12 @@ void MqttManager::setCredentials(const char* user, const char* password) {
 void MqttManager::setEnabled(bool enabled) {
   _enabled = enabled;
   if (!enabled) disconnect();
+}
+
+void MqttManager::reconfigure() {
+  disconnect();
+  _reconnectDelay = 0;  // connect again right away
+  if (_enabled) begin();
 }
 
 void MqttManager::disconnect() {

@@ -139,9 +139,6 @@ static bool isNewerVersion(const char* remote, const char* current) {
 }
 
 void handleSystemUpdate() {
-  sendCorsHeaders();
-  if (!checkApiAuth()) return;
-
   const String base = getUpdateBaseUrl();
 
   // Everything below blocks on the network, including the manifest fetch.

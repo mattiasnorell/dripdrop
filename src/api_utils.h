@@ -10,7 +10,6 @@
 #include <Arduino.h>
 #include <WebServer.h>
 #include <ArduinoJson.h>
-#include <atomic>
 #include "types.h"
 #include "config.h"
 
@@ -19,13 +18,18 @@ extern WebServer server;
 
 // Global state shared between dripdrop.cpp and handler files
 extern bool apMode;
-extern std::atomic<bool> ntpSynced;
+extern bool ntpSynced;
 extern String deviceName;
+extern String hostname;    // mDNS hostname, derived from deviceName
 extern String wifiSsid;
 extern String wifiPassword;
 
 // Settings persistence (implemented in dripdrop.cpp)
 void saveSettings();
+
+// Re-register mDNS under the hostname for the current deviceName
+// (implemented in dripdrop.cpp)
+void restartMdns();
 
 // Shared HTTP utility functions (implemented in api_utils.cpp)
 void sendJsonResponse(int code, const char* message);
@@ -35,6 +39,10 @@ void sendCorsHeaders();
 // itself (400 missing/invalid, 413 too large) and returns false.
 bool parseJsonBody(JsonDocument& doc, size_t maxLen = MAX_JSON_BODY_LEN);
 bool checkApiAuth();
+// Reads path argument 0 as a 1-based relay ID. On an unknown ID it sends 404
+// itself and returns false. (Range-checked before narrowing, so "/relays/257"
+// is not relay 1.)
+bool pathRelayId(uint8_t& relayId);
 // Same check without sending a response — for upload callbacks, which run once
 // per chunk; the request's completion handler reports the auth error once.
 bool isApiAuthorized();

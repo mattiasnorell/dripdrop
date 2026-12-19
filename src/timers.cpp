@@ -51,12 +51,7 @@ void TimerManager::check(time_t currentTime)
       snprintf(det, sizeof(det), "{\"relayId\":%d}", relayId);
       Mqtt.publishEvent(LogLevel::INFO, LogEvent::TIMER_EXPIRE, det);
 
-      // Only turn off if not manually controlled
-      if (!relay->isManuallyControlled())
-      {
-        Relays.setState(i, false, RelaySource::NONE);
-      }
-      Mqtt.publishRelayState(relayId);
+      releaseRelay(i);
     }
   }
 }
@@ -80,8 +75,12 @@ bool TimerManager::start(uint8_t relayId, uint32_t durationSeconds, RelaySource 
   _timers[index].endTime = now + durationSeconds;
   _timers[index].source = source;
 
-  // Start the relay immediately under the requested logical owner
-  Relays.setState(index, true, source);
+  // Start the relay immediately under the requested logical owner. If it was
+  // already on under that owner, still report the new timer.
+  if (!Relays.setState(index, true, source))
+  {
+    Relays.notifyChanged(index);
+  }
 
   DEBUG_PRINTF("Timer started for relay %d: %lu seconds (ends at %ld)\n",
                relayId, durationSeconds, _timers[index].endTime);
@@ -108,11 +107,7 @@ bool TimerManager::abort(uint8_t relayId)
 
   _timers[index].endTime = -1;
 
-  Relay *relay = Relays.getRelay(index);
-  if (relay && !relay->isManuallyControlled())
-  {
-    Relays.setState(index, false, RelaySource::NONE);
-  }
+  releaseRelay(index);
 
   DEBUG_PRINTF("Timer aborted for relay %d\n", relayId);
 
@@ -121,6 +116,35 @@ bool TimerManager::abort(uint8_t relayId)
   Mqtt.publishEvent(LogLevel::INFO, LogEvent::TIMER_ABORT, det);
 
   return true;
+}
+
+bool TimerManager::manualOn(uint8_t relayId)
+{
+  int8_t index = Relays.findByRelayId(relayId);
+  if (index < 0)
+    return false;
+
+  if (_manualMaxOnSec == 0)
+  {
+    // No limit: on until someone turns it off. A running timer is left in
+    // place, but manual control outranks it when it expires.
+    Relays.setState(index, true, RelaySource::MANUAL);
+    return true;
+  }
+  return start(relayId, _manualMaxOnSec, RelaySource::MANUAL);
+}
+
+void TimerManager::releaseRelay(uint8_t index)
+{
+  // A relay switched to manual after its timer started outranks that timer
+  // and stays on; the manual failsafe timer (source MANUAL) does turn it off.
+  Relay *relay = Relays.getRelay(index);
+  bool outranked = relay && relay->isManuallyControlled() &&
+                   _timers[index].source != RelaySource::MANUAL;
+  if (!relay || outranked || !Relays.setState(index, false, RelaySource::NONE))
+  {
+    Relays.notifyChanged(index);  // report the timer change on its own
+  }
 }
 
 void TimerManager::abortAll()

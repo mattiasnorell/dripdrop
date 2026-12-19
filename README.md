@@ -1,39 +1,34 @@
 # DripDrop
 
-An ESP32-based automated irrigation controller with WiFi connectivity, REST API, scenario-based automation, and NTP time synchronization.
+An ESP32-based irrigation controller with a REST API, scenario-based automation, MQTT, and a React dashboard ([dripdrop-control](https://github.com/mattiasnorell/dripdrop-control)) served from the device.
 
 ## Features
 
 - Control up to 4 relays (e.g. driving irrigation valves)
 - Scenario-based if-this-then-that automation with time, time-range, day-of-week, and sensor conditions
-- Scenario actions can switch relays, send commands to driver modules, call external webhooks (HTTP), or show text on the LCD
+- Scenario actions can switch relays, send commands to driver modules, call external webhooks (HTTP/HTTPS), or show text on the LCD
 - Repeating scenarios and an enable/disable flag per scenario; scenarios can also be run manually
-- One-time timer support for manual watering sessions
-- REST API for remote control and monitoring
+- One-time timers, plus a configurable failsafe that switches off manually started relays
 - I²C module support (up to 8): **sensor** modules (temperature, humidity, etc.) and **driver** modules (actuators the ESP32 commands)
-- MQTT pub/sub for telemetry, remote control, and event logging, with per-module publish opt-out
-- Optional 20×4 (LCD2004) I²C character display for local status
-- UDP device discovery so a control app finds the device without typing IP addresses
+- MQTT for telemetry, remote control, and event logging
+- Optional 20×4 (LCD2004) I²C character display
+- UDP device discovery and mDNS (`<device-name>.local`)
 - NTP time synchronization with automatic DST switching (POSIX timezone rules)
-- OTA firmware updates via web interface, plus self-update from a signed, hash-pinned release manifest
-- Config backup and restore (export/import all settings as one JSON bundle)
-- WiFi provisioning over the API
-- mDNS discovery (access via `dripdrop.local`)
-- LittleFS persistence for scenarios, modules, and settings
-- Automatic WiFi reconnection with AP fallback
-- Watchdog timer for reliability
+- OTA updates (push over HTTP, or self-update from a release manifest)
+- Config backup and restore as one JSON bundle
+- WiFi provisioning over the API, with a fallback access point whenever the network is unavailable
+- Crash-safe LittleFS persistence and a task watchdog
 - Optional API key authentication
 
-## Hardware Requirements
+## Hardware
 
-- ESP32 board (ESP32 DevKit or compatible)
-- 4-channel relay module (active LOW recommended)
-- 12V/24V solenoid valves (depending on your irrigation system)
-- Power supply appropriate for your valves
+- ESP32 board (ESP32 DevKit or compatible, 4 MB flash)
+- 4-channel relay module (active LOW by default)
+- Solenoid valves and a power supply suited to them
 - (Optional) Arduino Nano-based I²C modules on the I²C bus (SDA/SCL) — sensor and/or driver modules
 - (Optional) 20×4 character LCD with a PCF8574 I²C backpack (LCD2004), address `0x27` or `0x3F`
 
-### Default Pin Configuration
+### Default pin configuration
 
 | Relay | GPIO Pin |
 |-------|----------|
@@ -42,47 +37,44 @@ An ESP32-based automated irrigation controller with WiFi connectivity, REST API,
 | 3     | GPIO 27  |
 | 4     | GPIO 32  |
 
-Pins can be changed in `src/config.h`. Avoid strapping pins (0, 2, 5, 12, 15) and input-only pins (34–39).
+Pins are set in `RELAY_PINS` in `src/config.h`. Avoid strapping pins (0, 2, 5, 12, 15), flash pins (6–11) and input-only pins (34–39).
 
 ## Project Structure
 
 ```
 dripdrop/
 ├── src/
-│   ├── dripdrop.cpp          # Main entry point — setup, loop
-│   ├── routes.cpp/h          # HTTP route registration
-│   ├── config.h              # Configuration constants and defaults
-│   ├── types.h               # Type definitions, structs, enums
+│   ├── dripdrop.cpp          # setup(), loop(), settings load/save, mDNS, NTP
+│   ├── routes.cpp/h          # HTTP route table (CORS + API key check per route)
+│   ├── config.h              # Compile-time configuration
+│   ├── types.h               # Shared structs and enums
 │   ├── api_utils.cpp/h       # Shared HTTP helpers (auth, CORS, JSON responses)
-│   ├── relays.cpp/h          # RelayController — GPIO control, state tracking
-│   ├── timers.cpp/h          # TimerManager — one-shot timed relay activation
-│   ├── scenarios.cpp/h       # ScenarioManager — lifecycle, persistence, CRUD, check/run
-│   ├── scenario_eval.cpp     # Scenario condition evaluation (time/sensor/etc.)
-│   ├── scenario_actions.cpp  # Scenario action execution + callUrl HTTP queue
-│   ├── scenario_keys.h       # Centralized scenario JSON key/type-string constants
-│   ├── modules.cpp/h         # ModuleManager — I²C sensor/driver module discovery, readings, commands
-│   ├── mqtt.cpp/h            # MQTT — telemetry publishing and remote control
-│   ├── display.cpp/h         # DisplayManager — 20×4 I²C LCD status screen
-│   ├── DeviceDiscovery.cpp/h # UDP announce/discover for network auto-discovery
-│   ├── handlers_system.cpp   # /system/* endpoints (status, time, name, wifi, mqtt, reboot)
-│   ├── handlers_relays.cpp   # /relays/* endpoints
-│   ├── handlers_timers.cpp   # /timers and /relays/{id}/timer endpoints
-│   ├── handlers_scenarios.cpp# /scenarios/* endpoints
-│   ├── handlers_modules.cpp  # /modules/* endpoints
-│   ├── handlers_config.cpp   # /config/export and /config/import endpoints
-│   ├── handlers_update.cpp   # /system/update — self-update from a release manifest
-│   ├── handlers_static.cpp   # Static file serving and SPA fallback
-│   ├── handlers_fs.cpp       # /fs/* endpoints — file upload, directory ops, inspection
-│   ├── handlers_ota.cpp      # /ota/* endpoints — firmware and filesystem OTA
-│   └── AppHtml.h             # Embedded provisioning UI (served when no webapp present)
-├── data/                     # LittleFS data directory (webapp files placed here by Docker build)
+│   ├── relays.cpp/h          # RelayController — GPIO control, state, change hook
+│   ├── timers.cpp/h          # TimerManager — timed relay activation, manual failsafe
+│   ├── scenarios.cpp/h       # ScenarioManager — parsing, persistence, CRUD, check/run
+│   ├── scenario_eval.cpp     # Scenario condition evaluation
+│   ├── scenario_actions.cpp  # Scenario action execution
+│   ├── scenario_keys.h       # Scenario JSON key/value constants
+│   ├── modules.cpp/h         # ModuleManager — I²C module scan, registration, readings, commands
+│   ├── mqtt.cpp/h            # MqttManager — telemetry and remote control
+│   ├── net_worker.cpp/h      # Background task for blocking network work (callUrl, DNS)
+│   ├── wifi_manager.cpp/h    # WiFi station/AP state machine
+│   ├── storage.cpp/h         # Atomic (write-then-rename) file writes
+│   ├── display.cpp/h         # DisplayController — 20×4 I²C LCD
+│   ├── DeviceDiscovery.cpp/h # UDP announce/discover
+│   ├── handlers_*.cpp        # HTTP handlers, one file per API area
+│   └── AppHtml.h             # WiFi provisioning page (served when no webapp is installed)
+├── data/                     # LittleFS image contents (webapp placed here by the Docker build)
 ├── test/
-│   ├── stubs/                # Arduino/hardware stubs for native testing
-│   ├── test_timers/          # TimerManager unit tests
-│   └── test_scenarios/       # ScenarioManager unit tests
-├── Dockerfile              # Two-stage build: React webapp + ESP32 firmware
-├── docker-compose.yml      # Build service — outputs firmware.bin, littlefs.bin, webapp/
-├── Makefile                # Build and OTA deployment targets
+│   ├── stubs/                # Arduino/hardware stubs for native tests
+│   ├── test_modules/         # ModuleManager tests
+│   ├── test_scenarios/       # ScenarioManager tests
+│   └── test_timers/          # TimerManager tests
+├── Dockerfile                # Two-stage build: React webapp + ESP32 firmware
+├── docker-compose.yml        # Build service — outputs firmware.bin, littlefs.bin, webapp/
+├── Makefile                  # Build and OTA deployment targets
+├── ota.sh                    # Build, then push webapp + firmware to DEVICE_IPS
+├── partitions.csv            # Flash layout (2 × 1.5 MB app slots, 896 KB LittleFS)
 └── platformio.ini
 ```
 
@@ -90,84 +82,60 @@ dripdrop/
 
 | Path | Contents | Written by |
 |------|----------|------------|
-| `/webapp/` | React dashboard (index.html, assets/) | `make ota-webapp` |
-| `/settings.json` | WiFi, MQTT, device name | `/system/*` API |
-| `/scenarios.json` | Automation scenarios | `/scenarios/*` API |
-| `/modules.json` | Registered I²C sensor and driver modules | `/modules/*` API |
-| `/relay_names.json` | Custom relay display names | `/relays/*` API |
+| `/webapp/` | React dashboard (gzipped assets) | `make ota-webapp`, `/system/update` |
+| `/settings.json` | Device name, WiFi, MQTT, manual on-time limit | `/system/*` API |
+| `/scenarios.json` | Automation scenarios | `/scenarios` API |
+| `/modules.json` | Registered I²C modules | `/modules` API |
+| `/relay_names.json` | Custom relay names | `/relays/{id}` API |
 
-Config files at the root are never touched by a webapp update.
+Config files are written atomically: to `<file>.tmp`, checked for size after closing, then renamed. A power cut or full disk never leaves a truncated file, and a write interrupted mid-rename is completed at the next boot. Webapp updates leave the root config files untouched.
 
-## Installation
+## Building
 
 ### Prerequisites
 
-- [Docker](https://docs.docker.com/get-docker/) — used for the standard build
-- `make` — orchestrates build and OTA deployment
+- [Docker](https://docs.docker.com/get-docker/) and `make` for the standard build
 - A `.env` file in the project root (copy from `.env.example`):
 
 ```env
 WEBAPP_REPO=https://github.com/mattiasnorell/dripdrop-control.git
 DEVICE_IPS=dripdrop.local
+API_KEY=
 ```
 
-`DEVICE_IPS` can be a space-separated list of IPs or hostnames for multi-device OTA.
+`DEVICE_IPS` is a space-separated list of IPs or hostnames for the OTA targets. Set `API_KEY` if the devices are built with `API_AUTH_ENABLED`; the OTA targets and `ota.sh` then send it as `X-API-Key`.
+
+The Docker build clones and builds the webapp, gzips its text assets (the device serves the `.gz` files with `Content-Encoding: gzip`), and builds the firmware and LittleFS image.
 
 ### Makefile targets
 
 | Target | Description |
 |--------|-------------|
-| `make build` | Build firmware + LittleFS image + webapp files via Docker |
-| `make ota` | Full OTA: upload webapp files then firmware (device reboots) |
-| `make ota-webapp` | Upload webapp files only — clears `/webapp` on device first, config files untouched |
-| `make ota-firmware` | Upload firmware binary only |
-| `make ota-fs` | Replace entire LittleFS image (wipes all files including config — use with care) |
-| `make flash` | First-time USB flash: firmware only |
-| `make flash-all` | First-time USB flash: firmware + LittleFS (fresh device only) |
-| `make clean` | Remove `build/` directory |
+| `make build` | Build firmware, LittleFS image and webapp files via Docker into `build/` |
+| `make ota` | `ota-firmware`, wait for the device to reboot, then `ota-webapp` (`ota.sh` does the same, after building) |
+| `make ota-webapp` | Clear `/webapp` on the device and upload the webapp files; config untouched |
+| `make ota-firmware` | Upload the firmware binary |
+| `make ota-fs` | Replace the entire LittleFS image (wipes config — use with care) |
+| `make flash` | USB flash: firmware only |
+| `make flash-all` | USB flash: firmware + LittleFS (fresh device only) |
+| `make size` | Report firmware flash/RAM usage |
+| `make clean` | Remove `build/` |
 
-`make ota-webapp` is the recommended update path for day-to-day webapp deployments. It preserves all device configuration.
+### PlatformIO (without Docker)
 
-### Build & Upload (without Docker)
-
-Install the PlatformIO CLI:
 ```
-pip install platformio
-```
-
-Or install the [PlatformIO VS Code extension](https://platformio.org/install/ide?install=vscode) — the project's `.vscode/` config is already set up for it.
-
-Compile only:
-```
-pio run -e esp32dev
+pio run -e esp32dev                 # compile
+pio run -e esp32dev -t upload       # compile and flash over USB
+pio run -e esp32dev -t uploadfs     # flash data/ as the LittleFS image
+pio device monitor -e esp32dev      # serial monitor (115200 baud)
 ```
 
-Compile and upload to connected ESP32:
-```
-pio run -e esp32dev -t upload
-```
+### Flashing with esptool only
 
-Upload the LittleFS filesystem (required on first flash, or after clearing):
-```
-pio run -e esp32dev -t uploadfs
-```
-
-Monitor serial output:
-```
-pio device monitor -e esp32dev
-```
-
-### Flashing without PlatformIO
-
-To flash a pre-built binary using only `esptool.py`:
-
-**Step 1 — Produce a merged binary** (if you have the source and PlatformIO installed):
 ```sh
-# Build firmware and filesystem
 pio run -e esp32dev
 pio run -e esp32dev -t buildfs
 
-# Merge into a single binary flashable at offset 0x0
 python3 ~/.platformio/packages/tool-esptoolpy/esptool.py \
   --chip esp32 merge_bin -o dripdrop-merged.bin \
   --flash_mode dio --flash_freq 40m --flash_size 4MB \
@@ -175,118 +143,109 @@ python3 ~/.platformio/packages/tool-esptoolpy/esptool.py \
   0x8000   .pio/build/esp32dev/partitions.bin \
   0xe000   ~/.platformio/packages/framework-arduinoespressif32/tools/partitions/boot_app0.bin \
   0x10000  .pio/build/esp32dev/firmware.bin \
-  0x290000 .pio/build/esp32dev/littlefs.bin
-```
+  0x310000 .pio/build/esp32dev/littlefs.bin
 
-**Step 2 — Flash the merged binary:**
-```sh
 esptool.py --chip esp32 -p /dev/ttyUSB0 -b 921600 write_flash 0x0 dripdrop-merged.bin
 ```
-Replace `/dev/ttyUSB0` with your port (macOS: `/dev/cu.usbserial-*`).
 
-The merged binary can also be flashed via the [ESP Web Flasher](https://espressif.github.io/esptool-js/) in a browser — no install required.
+Replace `/dev/ttyUSB0` with your port (macOS: `/dev/cu.usbserial-*`). The merged binary can also be flashed with the [ESP Web Flasher](https://espressif.github.io/esptool-js/).
 
-**Flash offsets** (for flashing individual files separately):
-
-| File | Offset |
-|------|--------|
-| `bootloader.bin` | `0x1000` |
-| `partitions.bin` | `0x8000` |
-| `boot_app0.bin` | `0xe000` |
-| `firmware.bin` | `0x10000` |
-| `littlefs.bin` | `0x290000` |
-
-### Run Unit Tests (no hardware needed)
+### Unit tests (no hardware needed)
 
 ```
 pio test -e native
-```
-
-Run a specific suite:
-```
-pio test -e native -f test_timers
-pio test -e native -f test_scenarios
+pio test -e native -f test_scenarios   # a single suite
 ```
 
 ## Configuration
 
-Edit `src/config.h` or create `src/config_local.h` (recommended — gitignored) to override defaults:
+Runtime settings — WiFi credentials, device name, MQTT, and the manual on-time limit — are set through the API or the dashboard and stored in `/settings.json`.
+
+Compile-time defaults live in `src/config.h`. The macros (`AP_SSID`, `AP_PASSWORD`, `TIMEZONE_POSIX`, `API_AUTH_ENABLED`, `API_KEY`, `MQTT_*`, `LCD_I2C_ADDR`, `UPDATE_BASE_URL`) can be overridden without editing it, in a gitignored `src/config_local.h`:
 
 ```cpp
-// WiFi credentials
-#define WIFI_SSID "your-network"
-#define WIFI_PASSWORD "your-password"
-
-// Timezone as a POSIX TZ string (offset + DST rules)
-#define TIMEZONE_POSIX "CET-1CEST,M3.5.0,M10.5.0/3"   // Central Europe
-
-// Optional: Enable API authentication
 #define API_AUTH_ENABLED true
 #define API_KEY "your-secure-api-key"
 ```
 
-### Configuration Reference
+or as build flags in `platformio.ini` (`-DAPI_KEY=\"...\"`). The other settings are constants; change them in `config.h`.
 
 | Option | Default | Description |
 |--------|---------|-------------|
-| `WIFI_SSID` | `"WajFaj"` | WiFi network name |
-| `WIFI_PASSWORD` | `"..."` | WiFi password |
-| `AP_SSID` | `"DripDrop"` | Access point name (fallback mode) |
-| `AP_PASSWORD` | `"dripdrop123"` | Access point password |
-| `TIMEZONE_POSIX` | `"CET-1CEST,M3.5.0,M10.5.0/3"` | POSIX TZ string; DST switches on the dates in the rule. Note the inverted sign (`CET-1` = UTC+1) |
-| `API_AUTH_ENABLED` | `false` | Enable API key authentication |
-| `API_KEY` | `"change-me..."` | API key for authentication |
-| `NUM_RELAYS` | `4` | Number of relays |
+| `AP_SSID` / `AP_PASSWORD` | `"DripDrop"` / `"dripdrop123"` | Fallback access point |
+| `TIMEZONE_POSIX` | `"CET-1CEST,M3.5.0,M10.5.0/3"` | POSIX TZ string with DST rules. Note the inverted sign (`CET-1` = UTC+1) |
+| `API_AUTH_ENABLED` / `API_KEY` | `false` / `"change-me-to-a-secure-key"` | API key authentication |
+| `MQTT_SERVER`, `MQTT_PORT`, `MQTT_USER`, `MQTT_PASSWORD` | `""`, `1883`, `""`, `""` | Broker used when MQTT is enabled without a server set via the API |
+| `LCD_I2C_ADDR` | `0x27` | LCD backpack address (`0x27` or `0x3F`) |
+| `UPDATE_BASE_URL` | GitHub latest release | Where `/system/update` fetches `manifest.json` and files |
+| `DEBUG_ENABLED` | `0` (set in `platformio.ini`) | Serial debug output |
+| `NUM_RELAYS`, `RELAY_PINS`, `RELAY_ACTIVE_HIGH` | `4`, `{25, 26, 27, 32}`, `false` | Relay hardware |
 | `MAX_SCENARIOS` | `16` | Maximum number of scenarios |
 | `MAX_MODULES` | `8` | Maximum number of registered I²C modules |
-| `MAX_SCENARIO_DURATION_SEC` | `14400` | Max scenario relay-action duration (4 h) |
 | `MAX_TIMER_DURATION_SEC` | `86400` | Max timer duration (24 h) |
-| `DISCOVERY_PORT` | `4210` | UDP port for device discovery (must match the discovery service) |
-| `DISCOVERY_HEARTBEAT_INTERVAL_MS` | `15000` | How often to broadcast an unsolicited discovery announce |
-| `LCD_I2C_ADDR` | `0x27` | I²C address of the LCD backpack (`0x27` or `0x3F`) |
-| `DISPLAY_BACKLIGHT_TIMEOUT_SECS` | `0` | Backlight auto-off after N seconds (0 = always on) |
-| `UPDATE_BASE_URL` | GitHub releases | Base URL the device pulls `manifest.json`/`firmware.bin` from for self-update |
-| `UPDATE_PUBLIC_KEY_PEM` | `""` | ECDSA P-256 public key that release manifests must be signed with. Self-update is disabled while empty |
-| `DEBUG_ENABLED` | `1` | Enable serial debug output |
+| `MAX_SCENARIO_DURATION_SEC` | `14400` | Max relay-on duration of a scenario action (4 h) |
+| `DEFAULT_MANUAL_MAX_ON_SEC` | `3600` | Default manual on-time limit (1 h) |
+| `DISCOVERY_PORT` | `4210` | UDP discovery port |
+| `DISPLAY_BACKLIGHT_TIMEOUT_SECS` | `0` | LCD backlight auto-off (0 = always on) |
+
+### WiFi behaviour
+
+- **No credentials:** the device runs the `AP_SSID` access point; open `http://192.168.4.1` to enter WiFi credentials.
+- **Credentials set:** it connects as a station. If that fails at boot, or the network is gone for 2 minutes, the access point comes up alongside it and the station is retried every minute (skipped while a client is connected to the access point, but at least every 10 minutes regardless). Once the station reconnects, the access point is turned off.
+- **New credentials via `POST /system/wifi`:** applied after the response is sent; the access point stays up until the new network connects, so wrong credentials can't lock you out.
+
+## Upgrading from earlier firmware
+
+- **Hostname:** the mDNS name now follows the device name. A device named `garden` moves from `dripdrop.local` to `garden.local`; update saved node URLs in the dashboard, `DEVICE_IPS`, and Home Assistant. Devices still named `dripdrop` keep `dripdrop.local`.
+- **Manual on-time limit:** manually switched-on relays now turn off after 1 hour by default. Raise the limit or set it to `0` with `POST /system/relays` if automations keep valves on longer.
+- **Webapp:** the build now ships a gzipped webapp, which older firmware can't serve. Update with `make ota` or `ota.sh` (firmware first), not `make ota-webapp` alone.
 
 ## API Reference
 
-Base URL: `http://dripdrop.local` or `http://<device-ip>`
+Base URL: `http://<device-name>.local/api/v1` or `http://<device-ip>/api/v1`
 
-All endpoints return JSON. POST endpoints accept a JSON body with `Content-Type: application/json`.
+Responses are JSON (except `/system/ip`, which is plain text). POST endpoints take a JSON body.
+
+### Authentication
+
+With `API_AUTH_ENABLED`, every endpoint except `/system/ip`, `/system/ping` and `GET /system/time` requires:
+```
+X-API-Key: your-api-key
+```
+A missing key returns `401`, a wrong one `403`.
 
 ### System
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
-| GET | `/system/status` | Firmware version, heap, WiFi, NTP state |
-| GET | `/system/ping` | Health check — returns `{"message":"pong"}` |
+| GET | `/system/status` | Firmware version, uptime, heap, WiFi, time, active relays/scenarios |
+| GET | `/system/ping` | Health check — `{"message":"pong"}` |
 | GET | `/system/ip` | Device IP as plain text |
-| GET | `/system/time` | Current time and NTP sync status |
-| POST | `/system/time` | Set time manually `{"unixTime": 1234567890}` |
-| GET | `/system/name` | Get device name |
-| POST | `/system/name` | Set device name `{"name": "garden"}` |
-| GET | `/system/wifi` | Get current SSID and connection/AP state |
+| GET | `/system/time` | `{"unixTime", "synced", "formatted", "dayOfWeek"}` |
+| POST | `/system/time` | Set the clock `{"unixTime": 1767225600}` |
+| GET | `/system/name` | Device name |
+| POST | `/system/name` | Set device name `{"name": "garden"}` — also sets the mDNS hostname (`garden.local`) and MQTT topic prefix |
+| GET | `/system/wifi` | `{"ssid", "connected", "apMode"}` |
 | POST | `/system/wifi` | Set WiFi credentials `{"ssid": "...", "password": "..."}` and reconnect |
-| GET | `/system/mqtt` | Get MQTT configuration and connection status |
-| POST | `/system/mqtt` | Update MQTT settings |
-| POST | `/system/update` | Self-update: pull the release manifest and flash if a newer firmware is available |
-| POST | `/system/reboot` | Reboot device |
+| GET | `/system/mqtt` | MQTT settings and connection status (the password is never returned) |
+| POST | `/system/mqtt` | Update MQTT settings (see [MQTT](#mqtt)) |
+| GET | `/system/relays` | `{"manualMaxOnSeconds": 3600}` |
+| POST | `/system/relays` | Set the manual on-time limit `{"manualMaxOnSeconds": 3600}` (0 = no limit, max 86400) |
+| POST | `/system/update` | Self-update (see [OTA](#ota-updates)) |
+| POST | `/system/reboot` | Reboot |
+
+Until NTP syncs, the clock starts at the firmware build time and scenarios run on it.
 
 ### Relays
 
-A relay is the controlled output that switches a load — typically an irrigation valve. The
-firmware drives relays; a frontend may still label them "Valves" for users while calling these
-`/relays` endpoints.
-
 | Method | Endpoint | Description |
 |--------|----------|-------------|
-| GET | `/relays` | List all relays with state and timer info |
-| GET | `/relays/{id}/state` | State of a specific relay |
-| POST | `/relays/{id}` | Update relay settings — body: `{"customName": "Front Garden"}` |
-| POST | `/relays/{id}/on` | Turn relay on manually |
-| POST | `/relays/{id}/off` | Turn relay off, cancel its timer |
-| POST | `/relays/off` | Turn all relays off, cancel all timers |
+| GET | `/relays` | All relays with state and timer info |
+| GET | `/relays/{id}/state` | One relay |
+| POST | `/relays/{id}` | Set the custom name `{"customName": "Front Garden"}` (`null` or `""` clears it) |
+| POST | `/relays/{id}/on` | Turn on manually; switches off after the manual on-time limit |
+| POST | `/relays/{id}/off` | Turn off and cancel its timer |
+| POST | `/relays/off` | Turn all relays off and cancel all timers |
 
 Relay list response:
 ```json
@@ -302,128 +261,42 @@ Relay list response:
   }
 ]
 ```
-Source values: `0`=NONE, `1`=SCENARIO, `2`=TIMER, `3`=MANUAL
-
-Pass `null` or an empty string for `customName` to clear it.
+`source`: `0` = none, `1` = scenario, `2` = timer, `3` = manual. `timerRemaining` (seconds) is present while a timer — including the manual failsafe — is running.
 
 ### Timers
 
-One-time timed relay activation.
-
 | Method | Endpoint | Description |
 |--------|----------|-------------|
-| GET | `/timers` | List all active timers |
-| POST | `/relays/{id}/timer` | Start a timer — body: `{"duration": 300}` |
-| DELETE | `/relays/{id}/timer` | Cancel a timer |
+| GET | `/timers` | Timer state per relay: `relayId`, `endTime`, `active`, `remaining` |
+| POST | `/relays/{id}/timer` | Turn the relay on for `{"duration": 300}` seconds (1–86400) |
+| DELETE | `/relays/{id}/timer` | Cancel the timer and turn the relay off |
 
-Duration is in seconds (max 86400 = 24 hours).
+### Control priority
+
+1. **Manual** (highest) — `/relays/{id}/on` and MQTT `ON`
+2. **Timer** — `/relays/{id}/timer` and MQTT timer commands
+3. **Scenario** (lowest)
+
+Scenarios skip relays that are manually controlled or running a user timer. A manually switched-on relay stays on until turned off, or until the manual on-time limit switches it off as a failsafe against a forgotten valve.
 
 ### Scenarios
 
-Scenarios fire actions when all conditions are met (AND logic). By default they use edge detection — a scenario fires once when conditions become true, and resets when they become false. Set the optional `repeatInterval` field to re-fire while conditions stay true (see below). A scenario is only evaluated when its `isActive` flag is `true`, letting you disable a scenario without deleting it (see below).
+A scenario fires its actions when all its conditions hold (AND). By default it fires once when the conditions become true and re-arms when they become false; `repeatInterval` makes it re-fire while they stay true. Scenarios are evaluated every 5 seconds.
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
-| GET | `/scenarios` | List all scenarios |
-| POST | `/scenarios` | Add a scenario |
-| POST | `/scenarios/{id}` | Update a scenario |
-| POST | `/scenarios/{id}/run` | Run a scenario's actions immediately, ignoring its conditions |
+| GET | `/scenarios` | All scenarios, each with `id` and `lastRun` (Unix time or `null`) |
+| POST | `/scenarios` | Add a scenario — returns `{"message": "ok", "id": "3"}` |
+| POST | `/scenarios/{id}` | Replace a scenario (resets its `lastRun`) |
 | DELETE | `/scenarios/{id}` | Delete a scenario |
+| POST | `/scenarios/{id}/run` | Run its actions now, ignoring conditions and `isActive` |
 
-`POST /scenarios/{id}/run` fires all of a scenario's actions right now regardless of conditions or its `isActive` flag — handy for testing a scenario or triggering a one-off watering.
-
-**Condition types:**
-
-`time` — fires at a specific time each day:
-```json
-{"type": "time", "hour": 6, "minute": 30}
-```
-
-`timeRange` — true while the current time is within a window (start-inclusive, end-exclusive). If the end is earlier than the start the window wraps past midnight (e.g. 22:00–06:00):
-```json
-{"type": "timeRange", "startHour": 6, "startMinute": 0, "endHour": 9, "endMinute": 30}
-```
-Combine with `repeatInterval` to keep acting throughout the window; with edge detection alone it fires once on window entry.
-
-`dayOfWeek` — fires only on selected days (AND with other conditions):
-```json
-{"type": "dayOfWeek", "days": [false, true, true, true, true, true, false]}
-```
-Days array: `[Sun, Mon, Tue, Wed, Thu, Fri, Sat]`
-
-`sensorValue` — fires based on a sensor reading:
-```json
-{"type": "sensorValue", "sensorId": "temp1", "operator": "gt", "value": 25}
-```
-`sensorId` is the registered sensor module's UID. Operators: `gt`, `lt`, `eq`.
-
-**Actions:**
-
-Each action requires a `type` field (`relay`, `driver`, `callUrl`, or `display`). An action with a missing or unrecognized `type` is rejected.
-
-`relay` — switch a relay:
-```json
-{"type": "relay", "relayId": 1, "state": "on", "duration": 600}
-```
-`duration` (seconds, positive) is required when `state` is `"on"` — a scenario-driven relay is always run through an auto-off timer. Not needed for `"off"`.
-
-`driver` — send a command byte to a registered driver module:
-```json
-{"type": "driver", "uid": "RLY001ABC12", "cmd": 1}
-```
-`cmd` (0–255) is interpreted by the module's firmware. Fire-and-forget — only the I²C ACK is checked.
-
-`callUrl` — call an external HTTP endpoint (webhook):
-```json
-{"type": "callUrl", "url": "http://example.com/hook", "method": "POST", "headers": "Content-Type: application/json", "body": "{\"state\":\"on\"}"}
-```
-`url` must start with `http://` or `https://`; `method` is `GET` or `POST`. `headers` (newline-separated `Key: Value` lines) and `body` are optional. Requests are queued and sent asynchronously (queue size 4, 4 s timeout each).
-
-`display` — override the LCD with custom text for a period:
-```json
-{"type": "display", "row0": "Watering", "row1": "Front garden", "timeout": 60}
-```
-`timeout` (seconds, > 0) is how long the override stays up. `row0`–`row3` are the four 20-char lines (any omitted line is blank). With `repeatInterval` set, use a `timeout` ≥ the interval so the message refreshes seamlessly.
-
-**Repeating scenarios (optional):**
-
-By default a scenario fires once when its conditions become true. Add a top-level
-`repeatInterval` (seconds) to make it re-fire repeatedly while all conditions stay true:
-
-```json
-{"repeatInterval": 600}
-```
-
-- Omitted or `0` → fire once on the rising edge (default behavior).
-- `> 0` → re-fire every `repeatInterval` seconds as long as conditions remain true. All
-  actions run again on each re-fire. The effective cadence is rounded up to the ~5 s evaluation
-  interval. When conditions go false the scenario re-arms and fires immediately on the next
-  rising edge.
-
-For relay actions, if `repeatInterval` ≤ the action `duration` the relay stays on continuously
-while conditions hold; if it's greater, the relay pulses (on for `duration`, off, on again next
-interval). Use this for e.g. *keep watering while the soil sensor reads dry within a time window*.
-
-**Enable flag (required):**
-
-Every scenario must include a top-level `isActive` boolean, which enables or disables it without deleting it:
-
-```json
-{"isActive": false}
-```
-
-- `true` → active; the scenario is evaluated normally.
-- `false` → skipped entirely by the evaluation loop; conditions are never checked and no actions
-  run. When re-enabled it re-arms and fires on the next rising edge.
-
-A scenario with a missing or non-boolean `isActive` is rejected. `GET /scenarios` returns
-`isActive` for each scenario.
-
-**Full example:**
+Example:
 ```json
 {
   "name": "Morning watering on weekdays",
   "isActive": true,
+  "repeatInterval": 0,
   "conditions": [
     {"type": "time", "hour": 6, "minute": 30},
     {"type": "dayOfWeek", "days": [false, true, true, true, true, true, false]}
@@ -435,70 +308,65 @@ A scenario with a missing or non-boolean `isActive` is rejected. `GET /scenarios
 }
 ```
 
+- `name` (max 64 characters) and `isActive` (boolean) are required.
+- `repeatInterval` (seconds, optional): `0` or omitted fires once per rising edge; `> 0` re-fires every interval while the conditions hold. For a relay action with `duration` ≥ the interval the relay stays on; with a shorter duration it pulses.
+- 1–8 conditions and 1–8 actions per scenario; all scenarios together may take at most 16 KB of JSON.
+- IDs are assigned by the device and are plain decimal strings (`"1"`, `"2"`, …); `"01"` or `" 1"` don't match.
+
+**Conditions**
+
+| Type | Fields | True when |
+|------|--------|-----------|
+| `time` | `hour`, `minute` | The current minute matches |
+| `timeRange` | `startHour`, `startMinute`, `endHour`, `endMinute` | Inside the window (start inclusive, end exclusive; wraps past midnight if end < start) |
+| `dayOfWeek` | `days` — 7 booleans `[Sun, Mon, … Sat]` | Today is selected |
+| `sensorValue` | `sensorId` (module UID), `operator` (`gt`, `lt`, `eq`), `value` | The sensor reading compares true; false if the sensor can't be read |
+
+**Actions**
+
+| Type | Fields | Effect |
+|------|--------|--------|
+| `relay` | `relayId`, `state` (`on`/`off`), `duration` (seconds, required for `on`; kept but unused for `off`) | Turns the relay on with an auto-off timer (capped at 4 h), or off |
+| `driver` | `uid`, `cmd` (0–255) | Sends the command byte to a registered driver module |
+| `callUrl` | `url` (`http://` or `https://`, max 256), `method` (`GET`/`POST`), optional `headers` (`Key: Value` lines) and `body` (max 512 each) | Sends an HTTP request |
+| `display` | `row0`–`row3`, `timeout` (seconds) | Shows the text on the LCD for `timeout` seconds (`0` does nothing) |
+
+`callUrl` requests run on a background task so they never delay the controller: up to 8 queued jobs, 2 s connect / 3 s TLS handshake / 2.5 s response timeouts, HTTPS without certificate verification, response ignored. With `repeatInterval`, give a `display` action a `timeout` ≥ the interval so the text doesn't flicker.
+
 ### Modules
 
-Modules are Arduino Nano-based I²C devices. Each reports a **role** in its descriptor: `0` = sensor (produces readings) or `1` = driver (accepts action commands, e.g. an actuator or auxiliary relay). Modules must be physically connected to the I²C bus, discovered via scan, then registered before they can be used in scenarios.
+Modules are Arduino Nano-based I²C devices (addresses `0x08`–`0x77`). Each is a **sensor** (provides readings) or a **driver** (accepts command bytes). Scan the bus, then register a module by UID before using it.
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
-| GET | `/modules` | List all registered modules |
-| POST | `/modules/scan` | Scan the I²C bus for modules |
-| POST | `/modules/{uid}/register` | Register a discovered module by UID |
-| POST | `/modules/{uid}` | Update module settings — body: `{"customName": "Soil Sensor", "unit": "C", "publish": true}` |
-| DELETE | `/modules/{uid}` | Remove a registered module |
-| GET | `/modules/{uid}/reading` | Get current reading (sensor modules) |
-| POST | `/modules/{uid}/command` | Send an action command to a driver module — body: `{"cmd": 1}` |
+| GET | `/modules` | Registered modules |
+| POST | `/modules/scan` | Scan the I²C bus; returns discovered modules |
+| POST | `/modules/{uid}/register` | Register a module from the last scan |
+| POST | `/modules/{uid}` | Update `customName`, `unit` (max 4 chars) and/or `publish` |
+| DELETE | `/modules/{uid}` | Unregister |
+| GET | `/modules/{uid}/reading` | Current reading `{"value": 22.5}` |
+| POST | `/modules/{uid}/command` | Send `{"cmd": 1}` to a driver module |
 
-`POST /modules/{uid}` accepts any of `customName`, `unit` (user-defined label, max 4 chars), and `publish` (set `false` to keep a sensor's readings out of MQTT). Pass `null` or an empty string for `customName`/`unit` to clear it.
+`/modules/{uid}/command` returns `404` if the UID isn't registered and `422` if the module isn't a driver or doesn't acknowledge. Set `publish: false` to keep a sensor's readings off MQTT.
 
-`POST /modules/{uid}/command` sends a single action byte (`cmd`, 0–255) to a driver module over I²C. Returns `422` if the module does not acknowledge, or `404` if the UID is not a registered driver.
-
-Registered modules response:
+Registered module:
 ```json
-[
-  {
-    "uid": "TEMP001ABC12",
-    "role": 0,
-    "type": "TMP",
-    "version": 1,
-    "addr": 8,
-    "customName": "Soil Sensor",
-    "unit": "C",
-    "publish": true
-  }
-]
+{
+  "uid": "TEMP001ABC12",
+  "role": "sensor",
+  "type": "TMP",
+  "version": 1,
+  "addr": 8,
+  "customName": "Soil Sensor",
+  "unit": "C",
+  "publish": true
+}
 ```
-`role`: `0` = sensor, `1` = driver.
-
-Scan result (`POST /modules/scan`):
-```json
-[
-  {
-    "addr": 8,
-    "uid": "TEMP001ABC12",
-    "role": 0,
-    "type": "TMP",
-    "version": 1,
-    "registered": true
-  }
-]
-```
-
-Reading response (`GET /modules/{uid}/reading`):
-```json
-{"value": 22.5}
-```
+Scan results have `addr`, `uid`, `role`, `type`, `version` and `registered`.
 
 ### MQTT
 
-MQTT is optional. When enabled, the device publishes relay state, timers, and events to a broker and subscribes to control topics.
-
-| Method | Endpoint | Description |
-|--------|----------|-------------|
-| GET | `/system/mqtt` | Get MQTT configuration and connection status |
-| POST | `/system/mqtt` | Update MQTT settings |
-
-MQTT settings body:
+MQTT is off by default. Configure it with `POST /system/mqtt`:
 ```json
 {
   "enabled": true,
@@ -508,171 +376,116 @@ MQTT settings body:
   "password": "mqttpassword"
 }
 ```
+All fields are optional; an omitted password keeps the stored one. The broker can be an IP or a hostname. Failed connection attempts back off from 15 s up to 5 minutes.
 
-**Published topics** (prefix: `dripdrop/{deviceName}`):
+Topics are prefixed `dripdrop/<device-name>`.
 
-| Topic | Description |
-|-------|-------------|
-| `.../relay/{id}/state` | Relay on/off state, source, last run |
-| `.../timer/{id}/state` | Timer start/remaining/expire events |
-| `.../sensor/{uid}/state` | Sensor reading `{"value": 22.5, "type": "TMP", "unit": "C"}` (suppressed for modules with `publish: false`) |
-| `.../system/state` | System health snapshot |
-| `.../event` | Structured log events (INFO/WARNING) |
-| `.../status` | `online` / `offline` (LWT) |
+**Published**
 
-**Subscribed topics:**
+| Topic | Payload |
+|-------|---------|
+| `.../status` | `online` / `offline` (retained, LWT) |
+| `.../relay/{id}/state` | `{"isOn", "source", "lastRunStart", "timerRemaining"}` — on every change and every 60 s (retained) |
+| `.../system/state` | `{"uptime", "freeHeap", "wifi", "ntp", "relays"}` — every 60 s (retained) |
+| `.../sensor/{uid}` | `{"device", "value", "type", "unit"}` — every 60 s for registered sensors with `publish` on (retained) |
+| `.../event` | `{"app", "module", "level", "event", "details"}` — relay, timer, scenario, module and system events |
 
-| Topic | Payload | Description |
-|-------|---------|-------------|
-| `.../relay/+/set` | `ON` / `OFF` | Remote relay control |
-| `.../timer/+/set` | `{"duration": 300}` | Start a timer |
+**Subscribed**
+
+| Topic | Payload | Effect |
+|-------|---------|--------|
+| `.../relay/{id}/set` | `ON` / `OFF` | Manual on (with the on-time limit) / off |
+| `.../timer/{id}/set` | `{"duration": 300}` / `ABORT` | Start / cancel a timer |
 
 ### Filesystem
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
-| GET | `/fs/info` | Filesystem capacity — total, used, free bytes |
-| GET | `/fs/list?path=<path>` | Recursive file listing for a path (default `/`) |
+| GET | `/fs/info` | `{"total", "used", "free"}` in bytes |
+| GET | `/fs/list?path=<path>` | Recursive file listing (default `/`) |
 | DELETE | `/fs/dir?path=<path>` | Recursively delete a directory |
-| POST | `/fs/upload?path=<path>` | Upload a single file to LittleFS |
+| POST | `/fs/upload?path=<path>` | Upload one file (multipart form) |
 
-`/fs/info` response:
-```json
-{"total": 1441792, "used": 312400, "free": 1129392}
-```
-
-`/fs/list` response:
-```json
-{
-  "path": "/webapp",
-  "files": [
-    {"path": "/webapp/index.html", "size": 4321},
-    {"path": "/webapp/assets/main.abc.js", "size": 98765}
-  ]
-}
-```
-
-### Config Backup / Restore
-
-Export or restore all device configuration (settings, scenarios, modules, relay names) as a single JSON bundle.
+### Config backup / restore
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
-| GET | `/config/export` | Download all config files bundled as one JSON object |
-| POST | `/config/import` | Restore config from a bundle, then reboot |
+| GET | `/config/export` | `{"settings", "scenarios", "modules", "relayNames"}` — the contents of the config files (`null` if missing) |
+| POST | `/config/import` | Write back the files present in the bundle, then reboot |
 
-`/config/export` response shape:
-```json
-{
-  "settings":   { ... },
-  "scenarios":  { ... },
-  "modules":    { ... },
-  "relayNames": { ... }
-}
-```
+The export leaves out the WiFi and MQTT passwords. On import, a bundle without passwords keeps the device's current ones if it points at the same WiFi network, or the same MQTT broker and user. Imported scenarios are validated at boot; invalid ones are dropped.
 
-`POST /config/import` writes back any keys present in the body (missing keys are left untouched) and reboots to apply.
+### OTA updates
 
-### Authentication
-
-If `API_AUTH_ENABLED` is `true`, all requests must include:
-```
-X-API-Key: your-api-key
-```
-
-### OTA & Self-Update
-
-Three ways to update firmware:
-
-- **Full OTA via Make** — `make ota` (webapp + firmware), or the individual targets for partial updates.
-- **Self-update from a release manifest** — `POST /system/update`. The device fetches `manifest.json` and `manifest.json.sig` from `UPDATE_BASE_URL`, verifies the signature against `UPDATE_PUBLIC_KEY_PEM`, and flashes only if the manifest advertises a strictly newer version. Every downloaded file must match the SHA-256 pinned in the manifest; the new webapp is staged in `/webapp.new` and only replaces `/webapp` once the firmware has flashed. Returns `{"status": "up-to-date"}` when already current, and `501` if no signing key is compiled in.
-- **Scripted/manual curl** — direct binary upload:
+**Push** — upload a binary (multipart form):
 
 ```bash
-# Firmware only
-curl -X POST http://dripdrop.local/ota/upload -F "firmware=@build/firmware.bin"
+# Firmware (add -H "X-API-Key: ..." when API_AUTH_ENABLED)
+curl -X POST http://dripdrop.local/api/v1/ota/upload -F "firmware=@build/firmware.bin"
 
-# Full LittleFS image (overwrites everything including config — use with care)
-curl -X POST http://dripdrop.local/ota/upload-fs -F "fs=@build/littlefs.bin"
+# Entire LittleFS image (overwrites config — use with care)
+curl -X POST http://dripdrop.local/api/v1/ota/upload-fs -F "fs=@build/littlefs.bin"
 ```
 
-#### Signing releases for self-update
+The device reboots after a successful upload.
 
-```bash
-tools/sign_release.py keygen   # once: creates ~/.dripdrop/update-signing-key.pem and prints
-                               # the UPDATE_PUBLIC_KEY_PEM define to paste into config.h
-make build
-tools/sign_release.py sign     # writes build/manifest.json + build/manifest.json.sig
-```
-
-Upload `firmware.bin`, `webapp/`, `manifest.json` and `manifest.json.sig` to the release. Manifest format:
+**Self-update** — `POST /system/update` fetches `<UPDATE_BASE_URL>/manifest.json`:
 
 ```json
 {
-  "firmware": { "version": "4.8.0", "path": "firmware.bin", "sha256": "<hex>" },
-  "webapp": [ { "path": "index.html", "sha256": "<hex>" } ]
+  "firmware": { "version": "4.8.0", "path": "firmware.bin" },
+  "webapp": ["index.html.gz", "assets/index-abc123.js.gz"]
 }
 ```
 
-Keep the private key out of the repo and backed up — whoever holds it can update every device.
+If `firmware.version` is newer than the running firmware, the device replaces `/webapp` with the listed files (fetched from `<UPDATE_BASE_URL>/webapp/<file>`), flashes the firmware and reboots. Otherwise it returns `{"status": "up-to-date", "current", "available"}`. Failures return `502`.
 
 ## Device Discovery
 
-The device announces itself on the local network over UDP (port `DISCOVERY_PORT`, default `4210`) so a central discovery service — and the React control app through it — can find it without anyone typing an IP address.
+The device answers `{"type":"DISCOVER"}` UDP packets on port `DISCOVERY_PORT` (default `4210`) with an `ANNOUNCE`, and broadcasts an `ANNOUNCE` every 15 seconds:
 
-- On receiving a `{"type":"DISCOVER"}` packet it unicasts an `ANNOUNCE` reply back to the sender.
-- Every `DISCOVERY_HEARTBEAT_INTERVAL_MS` (default 15 s) it broadcasts an unsolicited `ANNOUNCE` to the subnet, so a service that missed a reply or restarted can recover.
+```json
+{ "type": "ANNOUNCE", "mac": "...", "hostname": "garden.local", "name": "garden", "ip": "...", "fw_version": "4.7.1" }
+```
 
-The `ANNOUNCE` payload is JSON: `{ "type":"ANNOUNCE", "mac", "hostname", "name", "ip", "fw_version" }`. Discovery runs only in station (STA) mode and is silent while in AP mode or disconnected.
+Discovery runs only while connected as a station.
 
 ## Display
 
-An optional 20×4 I²C character LCD (LCD2004 with a PCF8574 backpack) shows local status — device name, IP, time, and active relays. Set the backpack address with `LCD_I2C_ADDR` (`0x27` or `0x3F`). Scenarios can temporarily take over the screen with a `display` action (see Scenarios). If no display is attached the firmware runs normally without it.
-
-## Control Priority
-
-When multiple sources affect the same relay:
-
-1. **Manual** (highest) — API on/off commands
-2. **Timer** — one-shot timed activation
-3. **Scenario** (lowest) — condition-based automation
-
-A manually controlled relay will not be overridden by scenarios or timers until turned off manually.
+The optional LCD shows the firmware version, IP address (or the hostname in AP mode), date and time, and which relays are on. Scenario `display` actions can take it over temporarily. The firmware runs normally without a display.
 
 ## Troubleshooting
 
-**Device not connecting to WiFi**
-- Verify credentials in `src/config_local.h`
-- On failure, the device starts an AP named "DripDrop" — connect and access `http://192.168.4.1`
+**Can't reach the device**
+- Connect to the `DripDrop` access point and open `http://192.168.4.1` — it appears when no WiFi is configured or the network has been gone for 2 minutes.
+- The mDNS name follows the device name: a device named `garden` is `garden.local`.
 
 **Scenarios not running**
-- Confirm the scenario is enabled — a scenario with `isActive: false` is skipped entirely
-- Check NTP sync via `GET /system/status` (`ntpSynced` must be `true`)
-- Verify timezone configuration matches your location
-- Scenarios use edge detection by default — if conditions were already true at boot, they won't fire until conditions reset and become true again (set `repeatInterval` to re-fire while conditions stay true)
+- Check `isActive` is `true`.
+- Check the device time with `GET /system/time` and that `TIMEZONE_POSIX` matches your location.
+- Scenarios fire on the rising edge: if the conditions were already true at boot, they fire after the conditions go false and true again (or set `repeatInterval`).
+- Relays that are manually on or running a user timer are skipped.
+
+**Relay switches off by itself**
+- The manual on-time limit (default 1 h) switches off manually started relays. Change it with `POST /system/relays`, or set it to `0` to disable.
 
 **Relays not switching**
-- Verify relay module is active-LOW (default) or set `RELAY_ACTIVE_HIGH true` in config
-- Check GPIO pin assignments match your wiring
-- Test with `POST /relays/1/on` and monitor serial output
+- Check `RELAY_ACTIVE_HIGH` matches your relay module and `RELAY_PINS` matches your wiring.
 
 **Modules not found or not responding**
-- Run `POST /modules/scan` and confirm the module appears with the expected `role`
-- Check I²C wiring (SDA/SCL/GND) and that each module has a unique address in `0x08`–`0x77`
-- A module must be registered before it can be used in scenarios or read
-- Driver commands return `422` if the module does not ACK — verify the module firmware handles the `cmd` byte
+- Run `POST /modules/scan` and check the module appears with the expected `role`.
+- Check I²C wiring (SDA/SCL/GND) and that each module has a unique address.
+- A module must be registered before scenarios or the API can use it.
 
 **LCD blank or garbled**
-- Confirm `LCD_I2C_ADDR` matches your backpack (`0x27` for PCF8574T, `0x3F` for PCF8574AT)
-- Adjust the contrast potentiometer on the backpack
-- The firmware runs fine with no display attached
+- Check `LCD_I2C_ADDR` (`0x27` for PCF8574T, `0x3F` for PCF8574AT) and adjust the contrast potentiometer.
 
-**Device not discovered on the network**
-- Discovery only runs in STA mode — a device in AP fallback does not announce
-- Ensure the discovery service listens on `DISCOVERY_PORT` (default `4210`) and UDP broadcast isn't blocked by the network
+**Device not discovered**
+- Discovery is off while the device is in AP mode.
+- Check that UDP broadcast on port `4210` isn't blocked.
 
 **Serial debug output**
-Connect at 115200 baud. Disable for production with `DEBUG_ENABLED 0` in config.
+- Build with `-DDEBUG_ENABLED=1` in `platformio.ini` and connect at 115200 baud.
 
 ## License
 

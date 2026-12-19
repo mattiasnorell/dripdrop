@@ -17,12 +17,16 @@
 #include "../stubs/stubs_modules.cpp"
 #include "../stubs/stubs_mqtt.cpp"
 #include "../stubs/stubs_display.cpp"
+#include "../stubs/stubs_net_worker.cpp"
+#include "../../src/storage.cpp"
 #include "../../src/scenarios.cpp"
 #include "../../src/scenario_eval.cpp"
 #include "../../src/scenario_actions.cpp"
 
 extern void stub_setModuleReading(const char* uid, float value);
 extern void stub_resetModuleReadings();
+extern int stub_callUrlCount();
+extern void stub_resetCallUrlCount();
 
 // Shared scenario manager instance (extern from scenarios.cpp)
 extern ScenarioManager Scenarios;
@@ -46,7 +50,8 @@ static void buildValidScenario(JsonDocument& doc) {
 
 // Reset scenario manager to clean state before each test
 void setUp(void) {
-  // Re-initialize (load() will find no file via stub, starts empty)
+  // Re-initialize from an empty in-memory FS
+  LittleFS.stub_reset();
   Scenarios.begin();
   Relays.begin();
   stub_resetModuleReadings();
@@ -1220,6 +1225,194 @@ void test_update_within_storage_limit_succeeds(void) {
   TEST_ASSERT_NULL(Scenarios.update(firstId.c_str(), doc.as<JsonObject>()));
 }
 
+// =============================================================================
+// Typed-model round trip & misc
+// =============================================================================
+
+static const char* FULL_SCENARIO_JSON = R"({
+  "name": "Everything",
+  "conditions": [
+    {"type": "time", "hour": 6, "minute": 30},
+    {"type": "timeRange", "startHour": 22, "startMinute": 15, "endHour": 5, "endMinute": 45},
+    {"type": "dayOfWeek", "days": [true, false, true, false, true, false, true]},
+    {"type": "sensorValue", "sensorId": "SOIL01", "operator": "lt", "value": 30.5}
+  ],
+  "actions": [
+    {"type": "relay", "relayId": 2, "state": "on", "duration": 600},
+    {"type": "relay", "relayId": 3, "state": "off"},
+    {"type": "driver", "uid": "DRV01", "cmd": 7},
+    {"type": "callUrl", "url": "https://example.com/hook", "method": "POST",
+     "headers": "X-Key: abc", "body": "{\"a\":1}"},
+    {"type": "display", "row0": "Hello", "row1": "", "row2": "World", "row3": "!", "timeout": 30}
+  ],
+  "repeatInterval": 120,
+  "isActive": true
+})";
+
+void test_roundtrip_all_fields(void) {
+  JsonDocument in;
+  TEST_ASSERT_FALSE(deserializeJson(in, FULL_SCENARIO_JSON));
+  String id;
+  TEST_ASSERT_NULL(Scenarios.add(in.as<JsonObject>(), id));
+
+  String output;
+  Scenarios.serialize(output);
+  JsonDocument result;
+  TEST_ASSERT_FALSE(deserializeJson(result, output));
+  JsonObject out = result[0];
+
+  // The API returns what the GUI sent, plus id and lastRun.
+  out.remove("id");
+  out.remove("lastRun");
+  TEST_ASSERT_TRUE(out == in.as<JsonObject>());
+}
+
+void test_update_resets_lastrun(void) {
+  JsonDocument doc;
+  buildValidScenario(doc);
+  String id;
+  Scenarios.add(doc.as<JsonObject>(), id);
+  TEST_ASSERT_TRUE(Scenarios.run(id.c_str(), 1700000000));
+
+  TEST_ASSERT_NULL(Scenarios.update(id.c_str(), doc.as<JsonObject>()));
+
+  String output;
+  Scenarios.serialize(output);
+  JsonDocument result;
+  deserializeJson(result, output);
+  TEST_ASSERT_TRUE(result[0]["lastRun"].isNull());
+}
+
+void test_malformed_ids_not_found(void) {
+  JsonDocument doc;
+  buildValidScenario(doc);
+  String id;
+  Scenarios.add(doc.as<JsonObject>(), id);  // id "1"
+
+  TEST_ASSERT_FALSE(Scenarios.remove("1abc"));
+  TEST_ASSERT_FALSE(Scenarios.remove("0"));
+  TEST_ASSERT_FALSE(Scenarios.remove(""));
+  TEST_ASSERT_FALSE(Scenarios.remove("65537"));
+  TEST_ASSERT_TRUE(Scenarios.remove("1"));
+}
+
+// Persist via the debounced save, then reload from the in-memory FS.
+static void saveAndReload() {
+  Scenarios.maybeSave(millis() + SCENARIO_SAVE_DEBOUNCE_MS + 1);
+  Scenarios.begin();
+}
+
+void test_save_and_reload_roundtrip(void) {
+  JsonDocument in;
+  TEST_ASSERT_FALSE(deserializeJson(in, FULL_SCENARIO_JSON));
+  String id;
+  TEST_ASSERT_NULL(Scenarios.add(in.as<JsonObject>(), id));
+  String before;
+  Scenarios.serialize(before);
+
+  saveAndReload();
+
+  TEST_ASSERT_EQUAL(1, Scenarios.count());
+  String after;
+  Scenarios.serialize(after);
+  TEST_ASSERT_EQUAL_STRING(before.c_str(), after.c_str());
+}
+
+void test_failed_save_keeps_previous_file(void) {
+  JsonDocument doc;
+  buildValidScenario(doc);
+  String id;
+  Scenarios.add(doc.as<JsonObject>(), id);
+  Scenarios.maybeSave(millis() + SCENARIO_SAVE_DEBOUNCE_MS + 1);
+  std::string good = LittleFS.stub_read(SCENARIOS_FILE);
+
+  Scenarios.add(doc.as<JsonObject>(), id);
+  LittleFS.stub_setTruncateOnClose(true);  // e.g. disk full, seen only at close
+  Scenarios.maybeSave(millis() + SCENARIO_SAVE_DEBOUNCE_MS + 1);
+  LittleFS.stub_setTruncateOnClose(false);
+
+  TEST_ASSERT_EQUAL_STRING(good.c_str(), LittleFS.stub_read(SCENARIOS_FILE).c_str());
+  TEST_ASSERT_FALSE(LittleFS.exists("/scenarios.json.tmp"));
+}
+
+void test_load_accepts_numeric_ids_and_drops_bad_entries(void) {
+  LittleFS.stub_write(SCENARIOS_FILE, R"([
+    {"id": 5, "name": "numeric id", "isActive": true,
+     "conditions": [{"type": "time", "hour": 1, "minute": 0}],
+     "actions": [{"type": "relay", "relayId": 1, "state": "off"}]},
+    {"id": "5", "name": "duplicate id", "isActive": true,
+     "conditions": [{"type": "time", "hour": 1, "minute": 0}],
+     "actions": [{"type": "relay", "relayId": 1, "state": "off"}]},
+    {"id": "7", "name": "invalid", "isActive": true, "conditions": [], "actions": []}
+  ])");
+  Scenarios.begin();
+  TEST_ASSERT_EQUAL(1, Scenarios.count());
+  TEST_ASSERT_TRUE(Scenarios.remove("5"));
+}
+
+void test_next_id_after_max_uses_free_id(void) {
+  LittleFS.stub_write(SCENARIOS_FILE, R"([
+    {"id": "65535", "name": "max", "isActive": true,
+     "conditions": [{"type": "time", "hour": 1, "minute": 0}],
+     "actions": [{"type": "relay", "relayId": 1, "state": "off"}]}
+  ])");
+  Scenarios.begin();
+  JsonDocument doc;
+  buildValidScenario(doc);
+  String id;
+  TEST_ASSERT_NULL(Scenarios.add(doc.as<JsonObject>(), id));
+  TEST_ASSERT_EQUAL_STRING("1", id.c_str());
+}
+
+void test_ids_must_be_canonical(void) {
+  JsonDocument doc;
+  buildValidScenario(doc);
+  String id;
+  Scenarios.add(doc.as<JsonObject>(), id);  // id "1"
+
+  TEST_ASSERT_FALSE(Scenarios.remove("01"));
+  TEST_ASSERT_FALSE(Scenarios.remove(" 1"));
+  TEST_ASSERT_FALSE(Scenarios.remove("+1"));
+  TEST_ASSERT_TRUE(Scenarios.remove("1"));
+}
+
+void test_off_action_keeps_duration(void) {
+  JsonDocument doc;
+  buildValidScenario(doc);
+  doc["actions"][0]["state"] = "off";  // duration 10 stays, as the GUI sends it
+  String id;
+  TEST_ASSERT_NULL(Scenarios.add(doc.as<JsonObject>(), id));
+
+  String output;
+  Scenarios.serialize(output);
+  JsonDocument result;
+  deserializeJson(result, output);
+  TEST_ASSERT_EQUAL(10, result[0]["actions"][0]["duration"].as<int>());
+}
+
+void test_validate_driver_cmd_range(void) {
+  JsonDocument doc;
+  buildValidScenario(doc);
+  JsonObject a = doc["actions"].add<JsonObject>();
+  a["type"] = "driver";
+  a["uid"] = "DRV01";
+  a["cmd"] = 300;
+  String id;
+  TEST_ASSERT_EQUAL_STRING("driver action 'cmd' must be 0-255", Scenarios.add(doc.as<JsonObject>(), id));
+}
+
+void test_run_queues_callurl_on_worker(void) {
+  JsonDocument doc;
+  buildValidScenario(doc);
+  addCallUrlAction(doc["actions"], 10);
+  String id;
+  TEST_ASSERT_NULL(Scenarios.add(doc.as<JsonObject>(), id));
+
+  stub_resetCallUrlCount();
+  TEST_ASSERT_TRUE(Scenarios.run(id.c_str(), 1700000000));
+  TEST_ASSERT_EQUAL(1, stub_callUrlCount());
+}
+
 int main() {
   UNITY_BEGIN();
 
@@ -1297,6 +1490,19 @@ int main() {
   RUN_TEST(test_validate_callurl_url_too_long);
   RUN_TEST(test_total_storage_limit);
   RUN_TEST(test_update_within_storage_limit_succeeds);
+
+  // Typed model
+  RUN_TEST(test_roundtrip_all_fields);
+  RUN_TEST(test_update_resets_lastrun);
+  RUN_TEST(test_malformed_ids_not_found);
+  RUN_TEST(test_run_queues_callurl_on_worker);
+  RUN_TEST(test_save_and_reload_roundtrip);
+  RUN_TEST(test_failed_save_keeps_previous_file);
+  RUN_TEST(test_load_accepts_numeric_ids_and_drops_bad_entries);
+  RUN_TEST(test_next_id_after_max_uses_free_id);
+  RUN_TEST(test_ids_must_be_canonical);
+  RUN_TEST(test_off_action_keeps_duration);
+  RUN_TEST(test_validate_driver_cmd_range);
 
   return UNITY_END();
 }

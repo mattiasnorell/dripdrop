@@ -37,6 +37,21 @@ public:
    * @return true if timer was set
    */
   bool start(uint8_t relayId, uint32_t durationSeconds, RelaySource source = RelaySource::TIMER);
+
+  /**
+   * Turn a relay on manually (REST/MQTT). With a manual on-time limit set, a
+   * failsafe timer owned by MANUAL turns it off after that long; the relay
+   * still reports MANUAL and keeps manual priority.
+   * @param relayId 1-based relay ID
+   * @return true if the relay was found
+   */
+  bool manualOn(uint8_t relayId);
+
+  /**
+   * Failsafe limit for manualOn() in seconds; 0 = no limit.
+   */
+  uint32_t getManualMaxOnSec() const { return _manualMaxOnSec; }
+  void setManualMaxOnSec(uint32_t seconds) { _manualMaxOnSec = seconds; }
   
   /**
    * Abort/cancel a timer
@@ -71,6 +86,13 @@ public:
 
 private:
   Timer _timers[NUM_RELAYS];
+  uint32_t _manualMaxOnSec = DEFAULT_MANUAL_MAX_ON_SEC;
+
+  /**
+   * Turn relay `index` off as its timer ends, unless manual control by
+   * another owner outranks the timer. Reports the change either way.
+   */
+  void releaseRelay(uint8_t index);
 };
 
 // Global instance

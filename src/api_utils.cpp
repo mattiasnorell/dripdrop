@@ -78,6 +78,16 @@ bool checkApiAuth() {
   return true;
 }
 
+bool pathRelayId(uint8_t& relayId) {
+  long id = server.pathArg(0).toInt();
+  if (id < 1 || id > NUM_RELAYS) {
+    sendJsonError(404, "Relay not found");
+    return false;
+  }
+  relayId = static_cast<uint8_t>(id);
+  return true;
+}
+
 bool isApiAuthorized() {
 #if API_AUTH_ENABLED
   return server.hasHeader(API_KEY_HEADER) && server.header(API_KEY_HEADER) == API_KEY;

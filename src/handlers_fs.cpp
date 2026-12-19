@@ -14,8 +14,6 @@
 static File fsUploadFile;
 
 void handleFsUploadComplete() {
-  sendCorsHeaders();
-  if (!checkApiAuth()) return;
   sendJsonResponse(200, "uploaded");
 }
 
@@ -49,8 +47,6 @@ void removeDirRecursive(const String& dirPath) {
 }
 
 void handleFsDirDelete() {
-  sendCorsHeaders();
-  if (!checkApiAuth()) return;
   String path = server.arg("path");
   if (path.isEmpty() || path == "/") {
     sendJsonError(400, "Invalid path");
@@ -82,8 +78,6 @@ static void listDirRecursive(const String& dirPath, JsonArray files) {
 }
 
 void handleFsInfo() {
-  sendCorsHeaders();
-  if (!checkApiAuth()) return;
   JsonDocument doc;
   doc["total"] = (unsigned int)LittleFS.totalBytes();
   doc["used"]  = (unsigned int)LittleFS.usedBytes();
@@ -94,8 +88,6 @@ void handleFsInfo() {
 }
 
 void handleFsList() {
-  sendCorsHeaders();
-  if (!checkApiAuth()) return;
   String path = server.arg("path");
   if (path.isEmpty()) path = "/";
   if (!path.startsWith("/")) path = "/" + path;

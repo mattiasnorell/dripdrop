@@ -6,6 +6,16 @@
 
 #include <cstdint>
 
+class IPAddress {
+public:
+  IPAddress() {}
+  IPAddress(uint32_t addr) : _addr(addr) {}
+  operator uint32_t() const { return _addr; }
+  bool fromString(const char*) { return false; }
+private:
+  uint32_t _addr = 0;
+};
+
 class WiFiClient {
 public:
   bool connect(const char*, uint16_t) { return false; }
