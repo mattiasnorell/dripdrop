@@ -15,63 +15,23 @@ build:
 	@mkdir -p $(BUILD_DIR)
 	docker compose run --rm --build build
 
-# OTA: push firmware binary over WiFi
-ota-firmware: build
-	@for ip in $(DEVICE_IPS); do \
-	  echo "Flashing firmware to $$ip..."; \
-	  curl -X POST $${API_KEY:+-H "X-API-Key: $$API_KEY"} "http://$$ip/api/v1/ota/upload" \
-	    -F "firmware=@$(BUILD_DIR)/firmware.bin" \
-	    --progress-bar | cat; \
-	done
+# One deployment path for Make and standalone use. Build only once.
+ota-firmware ota-fs ota-webapp ota: build
+	./ota.sh --built $@
 
-# OTA: replace the whole LittleFS image over WiFi (wipes config files too)
-ota-fs: build
-	@for ip in $(DEVICE_IPS); do \
-	  echo "Uploading filesystem to $$ip..."; \
-	  curl -X POST $${API_KEY:+-H "X-API-Key: $$API_KEY"} "http://$$ip/api/v1/ota/upload-fs" \
-	    -F "fs=@$(BUILD_DIR)/littlefs.bin" \
-	    --progress-bar | cat; \
-	done
-
-# OTA: clear /webapp dir then upload individual files (preserves config files on the device)
-ota-webapp: build
-	@for ip in $(DEVICE_IPS); do \
-	  echo "Clearing /webapp on $$ip..."; \
-	  curl -s -X DELETE $${API_KEY:+-H "X-API-Key: $$API_KEY"} "http://$$ip/api/v1/fs/dir?path=/webapp"; \
-	  echo "Uploading webapp files to $$ip..."; \
-	  find $(BUILD_DIR)/webapp -type f | while read file; do \
-	    relpath="/webapp/$${file#$(BUILD_DIR)/webapp/}"; \
-	    echo "  $$relpath"; \
-	    curl -s -X POST $${API_KEY:+-H "X-API-Key: $$API_KEY"} "http://$$ip/api/v1/fs/upload?path=$$relpath" \
-	      -F "file=@$$file"; \
-	  done; \
-	  echo "Done $$ip"; \
-	done
-
-# Wait until every device answers again (after a firmware flash reboots it)
 wait-online:
-	@sleep 5  # the device answers the upload, then reboots ~0.5 s later
-	@for ip in $(DEVICE_IPS); do \
-	  echo "Waiting for $$ip to come back..."; \
-	  for i in $$(seq 1 60); do \
-	    curl -sf -o /dev/null --max-time 2 "http://$$ip/api/v1/system/ping" && break; \
-	    sleep 2; \
-	  done; \
-	done
-
-# Full OTA: firmware first (the new build serves the gzipped webapp the old
-# firmware cannot), wait for the reboot, then the webapp. Runs in this order
-# because make builds prerequisites left to right; don't use -j here.
-ota: ota-firmware wait-online ota-webapp
+	./ota.sh --built $@
 
 # First-time USB flash: firmware only
-flash: build
+flash:
 	$(PIO) run -e esp32dev -t upload
 
 # First-time USB flash: firmware + LittleFS (use only on a fresh device with no config)
 flash-all: build
 	$(PIO) run -e esp32dev -t upload
-	$(PIO) run -e esp32dev -t uploadfs
+	@set -e; stage=$$(mktemp -d); trap 'rm -rf "$$stage"' EXIT; \
+	  cp -R "$(BUILD_DIR)/webapp" "$$stage/webapp"; \
+	  PLATFORMIO_DATA_DIR="$$stage" $(PIO) run -e esp32dev -t uploadfs
 
 # Report firmware flash/RAM usage (and per-symbol breakdown via -v)
 size:

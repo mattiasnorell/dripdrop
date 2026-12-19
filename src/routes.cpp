@@ -5,67 +5,13 @@
  * live in the handlers_*.cpp files; this file only owns the routing table.
  */
 
-#include "api_utils.h"      // brings in <WebServer.h> + extern WebServer server
+#include "api_utils.h"      // brings in <WebServer.h> and the shared server
 #include <uri/UriBraces.h>  // path-parameter patterns, e.g. UriBraces("/api/v1/relays/{}")
 #include "routes.h"
 
 // Every API endpoint lives under this versioned prefix. API "/relays" expands
 // (via string-literal concatenation) to "/api/v1/relays".
 #define API "/api/v1"
-
-// =============================================================================
-// Forward Declarations — HTTP Handlers (defined in handlers_*.cpp)
-// =============================================================================
-
-void handleRoot();
-void handleStaticFile();
-void handleFsInfo();
-void handleFsList();
-void handleFsDirDelete();
-void handleFsUploadComplete();
-void handleFsUpload();
-void handleOtaUploadComplete();
-void handleOtaUpload();
-void handleOtaFsUploadComplete();
-void handleOtaFsUpload();
-void handleSystemStatus();
-void handleSystemIp();
-void handleSystemPing();
-void handleSystemTime();
-void handleSystemTimePost();
-void handleSystemReboot();
-void handleSystemNameGet();
-void handleSystemNamePost();
-void handleSystemMqttGet();
-void handleSystemMqttPost();
-void handleSystemWifiGet();
-void handleSystemWifiPost();
-void handleSystemUpdate();
-void handleRelayList();
-void handleRelayState();
-void handleRelayUpdate();
-void handleRelayOn();
-void handleRelayOff();
-void handleRelaysAllOff();
-void handleRelaySettingsGet();
-void handleRelaySettingsPost();
-void handleTimerGet();
-void handleTimerPost();
-void handleTimerAbort();
-void handleScenarioList();
-void handleScenarioAdd();
-void handleScenarioUpdate();
-void handleScenarioDelete();
-void handleScenarioRun();
-void handleModuleList();
-void handleModuleScan();
-void handleModuleRegister();
-void handleModuleUpdate();
-void handleModuleRemove();
-void handleModuleReading();
-void handleModuleCommand();
-void handleConfigExport();
-void handleConfigImport();
 
 // =============================================================================
 // Route helpers
@@ -169,7 +115,7 @@ void setupRoutes() {
 
   // OTA updates (used by make ota-firmware / ota-fs)
   api(API "/ota/upload",    HTTP_POST, handleOtaUploadComplete,   handleOtaUpload);
-  api(API "/ota/upload-fs", HTTP_POST, handleOtaFsUploadComplete, handleOtaFsUpload);
+  api(API "/ota/upload-fs", HTTP_POST, handleOtaUploadComplete, handleOtaFsUpload);
 
   // Static file serving + SPA fallback (registered last)
   server.onNotFound(handleStaticFile);

@@ -6,9 +6,6 @@
 #include "mqtt.h"
 #include "storage.h"
 #include <LittleFS.h>
-#if defined(ESP32)
-#include <esp_task_wdt.h>
-#endif
 
 ModuleManager Modules;
 
@@ -27,7 +24,7 @@ static void publishModuleEvent(const char *level, const char *event, const char 
   }
   if (message)
     d["message"] = message;
-  Mqtt.publishEventJson(level, event, d.as<JsonVariantConst>());
+  Mqtt.publishEvent(level, event, d.as<JsonVariantConst>());
 }
 
 // ============================================================================
@@ -37,7 +34,7 @@ static void publishModuleEvent(const char *level, const char *event, const char 
 void ModuleManager::begin()
 {
   Wire.begin();
-  Wire.setTimeOut(100); // 100 ms cap — prevents watchdog stalls from absent modules
+  Wire.setTimeOut(40); // bound each probe, including a possible request after ACK
   _discoveredCount = 0; // Clear any previous scan results
   DEBUG_PRINTLN(F("[MODULE] I2C bus initialized"));
   load();
@@ -45,53 +42,52 @@ void ModuleManager::begin()
 
 uint8_t ModuleManager::scanModules()
 {
+  beginScan();
+  while (scanStep()) {}
+  return _discoveredCount;
+}
+
+void ModuleManager::beginScan()
+{
   _discoveredCount = 0;
+  _nextAddr = I2C_ADDR_MIN;
+}
 
-  for (uint8_t addr = I2C_ADDR_MIN; addr <= I2C_ADDR_MAX; addr++)
+bool ModuleManager::scanStep()
+{
+  if (_nextAddr > I2C_ADDR_MAX || _discoveredCount >= MAX_MODULES) return false;
+  const uint8_t addr = _nextAddr++;
+  if (addr == LCD_I2C_ADDR) return true;
+  Descriptor desc;
+  if (!scanAddress(addr, desc))
+    return true;
+
+  // Validate magic bytes — skip any non-DripDrop device on the bus
+  if (memcmp(desc.magic, MODULE_MAGIC, 4) != 0)
   {
-    if (_discoveredCount >= MAX_MODULES)
-      break;
-
-    if (addr == LCD_I2C_ADDR)
-      continue;
-
-#if defined(ESP32)
-    // A stuck bus makes every probe wait out the 100 ms Wire timeout; across
-    // 112 addresses that exceeds the task watchdog.
-    esp_task_wdt_reset();
-#endif
-
-    Descriptor desc;
-    if (!scanAddress(addr, desc))
-      continue;
-
-    // Validate magic bytes — skip any non-DripDrop device on the bus
-    if (memcmp(desc.magic, MODULE_MAGIC, 4) != 0)
-    {
-      DEBUG_PRINTF("[MODULE] 0x%02X: bad magic bytes, skipping\n", addr);
-      continue;
-    }
-
-    // Force null-termination on string fields (defensive against malformed firmware)
-    desc.type[3] = '\0';
-    desc.uid[12] = '\0';
-
-    DiscoveredModule &slot = _discovered[_discoveredCount++];
-    slot.addr = addr;
-    slot.desc = desc;
-
-    uint8_t regIdx;
-    slot.registered = findRegistered(desc.uid, regIdx);
-
-    DEBUG_PRINTF("[MODULE] 0x%02X: found %s uid=%s %s\n",
-                 addr, desc.type, desc.uid, slot.registered ? "(registered)" : "(unregistered)");
+    DEBUG_PRINTF("[MODULE] 0x%02X: bad magic bytes, skipping\n", addr);
+    return true;
   }
 
-  return _discoveredCount;
+  // Force null-termination on string fields (defensive against malformed firmware)
+  desc.type[3] = '\0';
+  desc.uid[12] = '\0';
+
+  DiscoveredModule &slot = _discovered[_discoveredCount++];
+  slot.addr = addr;
+  slot.desc = desc;
+
+  uint8_t regIdx;
+  slot.registered = findRegistered(desc.uid, regIdx);
+
+  DEBUG_PRINTF("[MODULE] 0x%02X: found %s uid=%s %s\n",
+               addr, desc.type, desc.uid, slot.registered ? "(registered)" : "(unregistered)");
+  return true;
 }
 
 bool ModuleManager::registerModule(const char *uid)
 {
+  _writeFailed = false;
   uint8_t discIdx;
   if (!findDiscovered(uid, discIdx))
   {
@@ -129,9 +125,12 @@ bool ModuleManager::registerModule(const char *uid)
   m.unit[0] = '\0';
   m.publish = true;  // new modules publish by default
 
+  if (!save()) {
+    --_registeredCount;
+    return false;
+  }
   _discovered[discIdx].registered = true;
 
-  save();
   DEBUG_PRINTF("[MODULE] Registered uid=%s addr=0x%02X\n", m.uid, m.addr);
 
   publishModuleEvent(LogLevel::INFO, LogEvent::MODULE_REGISTRATION, uid, "Module registered", m.addr);
@@ -141,6 +140,7 @@ bool ModuleManager::registerModule(const char *uid)
 
 bool ModuleManager::removeModule(const char *uid)
 {
+  _writeFailed = false;
   uint8_t idx;
   if (!findRegistered(uid, idx))
   {
@@ -148,6 +148,7 @@ bool ModuleManager::removeModule(const char *uid)
     return false;
   }
 
+  const RegisteredModule previous = _registered[idx];
   // Compact the array by shifting remaining entries down one slot
   for (uint8_t i = idx; i < _registeredCount - 1; i++)
   {
@@ -155,7 +156,13 @@ bool ModuleManager::removeModule(const char *uid)
   }
   _registeredCount--;
 
-  // Mirror removal in the discovered list so serializeScan() stays consistent
+  if (!save()) {
+    for (uint8_t i = _registeredCount; i > idx; --i) _registered[i] = _registered[i - 1];
+    _registered[idx] = previous;
+    ++_registeredCount;
+    return false;
+  }
+  // Mirror removal in the discovered list so scanJson() stays consistent
   for (uint8_t i = 0; i < _discoveredCount; i++)
   {
     if (strcmp(_discovered[i].desc.uid, uid) == 0)
@@ -165,7 +172,6 @@ bool ModuleManager::removeModule(const char *uid)
     }
   }
 
-  save();
   DEBUG_PRINTF("[MODULE] Removed uid=%s\n", uid);
 
   publishModuleEvent(LogLevel::INFO, LogEvent::MODULE_REMOVED, uid, nullptr);
@@ -228,9 +234,8 @@ bool ModuleManager::getRegistered(uint8_t index, ModuleInfo &out) const
   return true;
 }
 
-void ModuleManager::serializeScan(String &out) const
+void ModuleManager::scanJson(JsonDocument &doc) const
 {
-  JsonDocument doc;
   JsonArray arr = doc.to<JsonArray>();
 
   for (uint8_t i = 0; i < _discoveredCount; i++)
@@ -244,13 +249,10 @@ void ModuleManager::serializeScan(String &out) const
     obj["version"] = m.desc.version;
     obj["registered"] = m.registered;
   }
-
-  serializeJson(doc, out);
 }
 
-void ModuleManager::serializeRegistered(String &out) const
+void ModuleManager::registeredJson(JsonDocument &doc) const
 {
-  JsonDocument doc;
   JsonArray arr = doc.to<JsonArray>();
 
   for (uint8_t i = 0; i < _registeredCount; i++)
@@ -266,49 +268,28 @@ void ModuleManager::serializeRegistered(String &out) const
     obj["unit"] = m.unit[0] ? (const char*)m.unit : (const char*)nullptr;
     obj["publish"] = m.publish;
   }
-
-  serializeJson(doc, out);
 }
 
-bool ModuleManager::setCustomName(const char* uid, const char* name, bool persist)
+ModuleManager::UpdateResult ModuleManager::update(const char* uid, JsonObjectConst patch)
 {
   uint8_t idx;
-  if (!findRegistered(uid, idx)) return false;
+  if (!findRegistered(uid, idx)) return UpdateResult::Missing;
+  JsonVariantConst name = patch["customName"], unit = patch["unit"], publish = patch["publish"];
+  if ((name.isUnbound() && unit.isUnbound() && publish.isUnbound()) ||
+      (!name.isNull() && !name.is<const char*>()) || strlen(name | "") > 31 ||
+      (!unit.isNull() && !unit.is<const char*>()) || strlen(unit | "") > 4 ||
+      (!publish.isUnbound() && !publish.is<bool>())) return UpdateResult::Invalid;
 
-  if (name && name[0] != '\0') {
-    strlcpy(_registered[idx].customName, name, sizeof(_registered[idx].customName));
-  } else {
-    _registered[idx].customName[0] = '\0';
-  }
-
-  if (persist) save();
-  return true;
-}
-
-bool ModuleManager::setUnit(const char* uid, const char* unit, bool persist)
-{
-  uint8_t idx;
-  if (!findRegistered(uid, idx)) return false;
-
-  if (unit && unit[0] != '\0') {
-    strlcpy(_registered[idx].unit, unit, sizeof(_registered[idx].unit));
-  } else {
-    _registered[idx].unit[0] = '\0';
-  }
-
-  if (persist) save();
-  return true;
-}
-
-bool ModuleManager::setPublish(const char* uid, bool enabled, bool persist)
-{
-  uint8_t idx;
-  if (!findRegistered(uid, idx)) return false;
-
-  _registered[idx].publish = enabled;
-
-  if (persist) save();
-  return true;
+  RegisteredModule& m = _registered[idx];
+  const RegisteredModule previous = m;
+  if (!name.isUnbound()) strcpy(m.customName, name | "");
+  if (!unit.isUnbound()) strcpy(m.unit, unit | "");
+  if (!publish.isUnbound()) m.publish = publish.as<bool>();
+  if (!strcmp(m.customName, previous.customName) && !strcmp(m.unit, previous.unit) &&
+      m.publish == previous.publish) return UpdateResult::Ok;
+  if (save()) return UpdateResult::Ok;
+  m = previous;
+  return UpdateResult::Failed;
 }
 
 bool ModuleManager::commandModule(const char *uid, uint8_t cmd)
@@ -413,7 +394,7 @@ void ModuleManager::load()
   DEBUG_PRINTF("[MODULE] Loaded %d registered module(s)\n", _registeredCount);
 }
 
-void ModuleManager::save()
+bool ModuleManager::save()
 {
   JsonDocument doc;
   JsonArray arr = doc.to<JsonArray>();
@@ -432,15 +413,18 @@ void ModuleManager::save()
     if (!m.publish) obj["publish"] = false;  // omit default (true) to keep file compact
   }
 
-  if (!writeJsonAtomic(MODULES_FILE, doc.as<JsonVariantConst>()))
+  _writeFailed = false;
+  if (doc.overflowed() || !writeJsonAtomic(MODULES_FILE, doc.as<JsonVariantConst>()))
   {
     DEBUG_PRINTLN(F("[MODULE] Failed to save modules.json"));
-    return;
+    _writeFailed = true;
+    return false;
   }
 
   DEBUG_PRINTF("[MODULE] Saved %d registered module(s)\n", _registeredCount);
 
-  Mqtt.publishEventJson(LogLevel::INFO, LogEvent::MODULE_SAVE, doc.as<JsonVariantConst>());
+  Mqtt.publishEvent(LogLevel::INFO, LogEvent::MODULE_SAVE, doc.as<JsonVariantConst>());
+  return true;
 }
 
 // ============================================================================

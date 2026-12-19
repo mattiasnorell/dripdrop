@@ -24,9 +24,9 @@ public:
   
   /**
    * Check timers and update relay states - call periodically in loop()
-   * @param currentTime Current Unix timestamp
+   * @param nowMs Monotonic milliseconds
    */
-  void check(time_t currentTime);
+  void check(uint32_t nowMs);
   
   /**
    * Start a timer for a relay
@@ -46,6 +46,9 @@ public:
    * @return true if the relay was found
    */
   bool manualOn(uint8_t relayId);
+  void off(uint8_t relayId);
+  void allOff();
+  void scenario(uint8_t relayId, bool on, uint32_t seconds, bool renew);
 
   /**
    * Failsafe limit for manualOn() in seconds; 0 = no limit.
@@ -76,13 +79,13 @@ public:
   /**
    * Check if a relay has an active timer
    */
-  bool isActive(uint8_t relayId, time_t currentTime) const;
+  bool isActive(uint8_t relayId, uint32_t nowMs) const;
   
   /**
    * Get remaining time for a relay's timer
    * @return Remaining seconds, or 0 if no active timer
    */
-  uint32_t getRemainingSeconds(uint8_t relayId, time_t currentTime) const;
+  uint32_t getRemainingSeconds(uint8_t relayId, uint32_t nowMs) const;
 
 private:
   Timer _timers[NUM_RELAYS];

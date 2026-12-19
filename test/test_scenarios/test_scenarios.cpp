@@ -5,31 +5,16 @@
  * through the public interface (add, update, remove, check).
  */
 #include <unity.h>
+#include <LittleFS.h>
 #include <ArduinoJson.h>
-#include "../../src/relays.h"
-#include "../../src/timers.h"
-#include "../../src/scenarios.h"
-
-// Include stubs and implementation directly (native test, no separate compilation)
-#include "../stubs/stubs_common.cpp"
-#include "../stubs/stubs_relays.cpp"
-#include "../stubs/stubs_timers.cpp"
-#include "../stubs/stubs_modules.cpp"
-#include "../stubs/stubs_mqtt.cpp"
-#include "../stubs/stubs_display.cpp"
-#include "../stubs/stubs_net_worker.cpp"
-#include "../../src/storage.cpp"
-#include "../../src/scenarios.cpp"
-#include "../../src/scenario_eval.cpp"
-#include "../../src/scenario_actions.cpp"
+#include "relays.h"
+#include "timers.h"
+#include "scenarios.h"
 
 extern void stub_setModuleReading(const char* uid, float value);
 extern void stub_resetModuleReadings();
 extern int stub_callUrlCount();
 extern void stub_resetCallUrlCount();
-
-// Shared scenario manager instance (extern from scenarios.cpp)
-extern ScenarioManager Scenarios;
 
 // Helper: build a minimal valid scenario JSON
 static void buildValidScenario(JsonDocument& doc) {
@@ -54,6 +39,8 @@ void setUp(void) {
   LittleFS.stub_reset();
   Scenarios.begin();
   Relays.begin();
+  Timers.begin();
+  stubMillis() = 0;
   stub_resetModuleReadings();
 }
 
@@ -1413,8 +1400,66 @@ void test_run_queues_callurl_on_worker(void) {
   TEST_ASSERT_EQUAL(1, stub_callUrlCount());
 }
 
+void test_real_timer_priority_and_clock_jump() {
+  JsonDocument doc;
+  buildValidScenario(doc);
+  String id;
+  TEST_ASSERT_NULL(Scenarios.add(doc.as<JsonObject>(), id));
+  Timers.start(1, 30);
+  time_t wall = time(nullptr);
+  TEST_ASSERT_TRUE(Scenarios.run(id.c_str(), wall));
+  TEST_ASSERT_EQUAL(RelaySource::TIMER, Relays.getRelay(0)->source);
+  Timers.off(1);
+  TEST_ASSERT_TRUE(Scenarios.run(id.c_str(), wall + 86400));
+  TEST_ASSERT_EQUAL(RelaySource::SCENARIO, Relays.getRelay(0)->source);
+  stubMillis() = 9000;
+  Scenarios.run(id.c_str(), wall - 86400);
+  TEST_ASSERT_EQUAL(1, Timers.getRemainingSeconds(1, millis()));
+  stubMillis() = 10000;
+  Timers.check(millis());
+  TEST_ASSERT_FALSE(Relays.getState(0));
+  Timers.manualOn(1);
+  Scenarios.run(id.c_str(), wall);
+  TEST_ASSERT_EQUAL(RelaySource::MANUAL, Relays.getRelay(0)->source);
+}
+
+void test_overlap_keeps_valve_open_until_last_deadline() {
+  JsonDocument doc;
+  buildValidScenario(doc);
+  doc["repeatInterval"] = 5;
+  String id;
+  TEST_ASSERT_NULL(Scenarios.add(doc.as<JsonObject>(), id));
+  struct tm t = makeTime(6, 30, 1);
+  time_t wall = tmToTime(&t);
+  Scenarios.check(wall);
+  stubMillis() = 5000;
+  Scenarios.check(wall + 5);
+  Timers.check(10000);
+  TEST_ASSERT_TRUE(Relays.getState(0));
+  Timers.check(15000);
+  TEST_ASSERT_FALSE(Relays.getState(0));
+}
+
+void test_flush_and_truncated_or_oversized_scenario_file() {
+  JsonDocument doc;
+  buildValidScenario(doc);
+  String id;
+  TEST_ASSERT_NULL(Scenarios.add(doc.as<JsonObject>(), id));
+  TEST_ASSERT_TRUE(Scenarios.flush());
+  std::string original = LittleFS.stub_read(SCENARIOS_FILE);
+  LittleFS.stub_write(SCENARIOS_FILE, original.substr(0, original.size()-1));
+  Scenarios.begin();
+  TEST_ASSERT_EQUAL(0, Scenarios.count());
+  LittleFS.stub_write(SCENARIOS_FILE, original + std::string(SCENARIOS_MAX_JSON_BYTES, ' '));
+  Scenarios.begin();
+  TEST_ASSERT_EQUAL(0, Scenarios.count());
+}
+
 int main() {
   UNITY_BEGIN();
+  RUN_TEST(test_real_timer_priority_and_clock_jump);
+  RUN_TEST(test_overlap_keeps_valve_open_until_last_deadline);
+  RUN_TEST(test_flush_and_truncated_or_oversized_scenario_file);
 
   // Validation
   RUN_TEST(test_validate_missing_name);

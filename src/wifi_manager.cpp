@@ -8,9 +8,7 @@
 #include <WiFi.h>
 #include <esp_task_wdt.h>
 
-extern bool apMode;
-extern String wifiSsid;
-extern String wifiPassword;
+#include "settings.h"
 
 WifiManager WifiMgr;
 
@@ -23,13 +21,13 @@ void WifiManager::begin() {
   // from also writing them to NVS on every begin().
   WiFi.persistent(false);
 
-  if (wifiSsid.length() == 0) {
+  if (Settings.wifiSsid.length() == 0) {
     DD_DEBUG_WIFI("No WiFi credentials configured, starting AP mode\n");
     startFallbackAp();
     return;
   }
 
-  DD_DEBUG_WIFI("Connecting to %s", wifiSsid.c_str());
+  DD_DEBUG_WIFI("Connecting to %s", Settings.wifiSsid.c_str());
   startStation();
 
   uint8_t attempts = 0;
@@ -55,8 +53,8 @@ void WifiManager::begin() {
 void WifiManager::loop(unsigned long now) {
   if (_reconnectPending && now - _reconnectAt >= WIFI_RECONNECT_DELAY_MS) {
     _reconnectPending = false;
-    if (wifiSsid.length() > 0) {
-      DD_DEBUG_WIFI("Applying new credentials for %s\n", wifiSsid.c_str());
+    if (Settings.wifiSsid.length() > 0) {
+      DD_DEBUG_WIFI("Applying new credentials for %s\n", Settings.wifiSsid.c_str());
       startStation();
       // Give the new network a full fallback window before raising the AP.
       _lastStaUp = now;
@@ -65,11 +63,11 @@ void WifiManager::loop(unsigned long now) {
     }
   }
 
-  if (wifiSsid.length() == 0) return;  // provisioning: AP only
+  if (Settings.wifiSsid.length() == 0) return;  // provisioning: AP only
 
   if (WiFi.status() == WL_CONNECTED) {
     _lastStaUp = now;
-    if (apMode) {
+    if (Runtime.apMode) {
       DD_DEBUG_WIFI("Station connected (%s), dropping fallback AP\n",
                     WiFi.localIP().toString().c_str());
       stopFallbackAp();
@@ -77,7 +75,7 @@ void WifiManager::loop(unsigned long now) {
     return;
   }
 
-  if (!apMode) {
+  if (!Runtime.apMode) {
     // Station mode with auto-reconnect: give the driver a while on its own
     // before making the device reachable through the AP.
     if (now - _lastStaUp >= WIFI_AP_FALLBACK_MS) {
@@ -97,8 +95,8 @@ void WifiManager::loop(unsigned long now) {
     _lastStaRetry = now;
     if (WiFi.softAPgetStationNum() == 0 || now - _lastStaAttempt >= WIFI_STA_FORCED_RETRY_MS) {
       _lastStaAttempt = now;
-      DD_DEBUG_WIFI("Retrying station %s\n", wifiSsid.c_str());
-      WiFi.begin(wifiSsid.c_str(), wifiPassword.c_str());
+      DD_DEBUG_WIFI("Retrying station %s\n", Settings.wifiSsid.c_str());
+      WiFi.begin(Settings.wifiSsid.c_str(), Settings.wifiPassword.c_str());
     }
   }
 }
@@ -111,23 +109,23 @@ void WifiManager::requestReconnect() {
 void WifiManager::startStation() {
   // Keep the AP alongside the station while it is up, so a client configuring
   // the device through it is not cut off if the new credentials are wrong.
-  WiFi.mode(apMode ? WIFI_AP_STA : WIFI_STA);
+  WiFi.mode(Runtime.apMode ? WIFI_AP_STA : WIFI_STA);
   // Auto-reconnect only without the AP: its channel scans would disrupt AP
   // clients; loop() paces retries itself while the AP is up.
-  WiFi.setAutoReconnect(!apMode);
-  WiFi.begin(wifiSsid.c_str(), wifiPassword.c_str());
+  WiFi.setAutoReconnect(!Runtime.apMode);
+  WiFi.begin(Settings.wifiSsid.c_str(), Settings.wifiPassword.c_str());
 }
 
 void WifiManager::startFallbackAp() {
-  apMode = true;
-  WiFi.mode(wifiSsid.length() > 0 ? WIFI_AP_STA : WIFI_AP);
+  Runtime.apMode = true;
+  WiFi.mode(Settings.wifiSsid.length() > 0 ? WIFI_AP_STA : WIFI_AP);
   WiFi.setAutoReconnect(false);
   WiFi.softAP(AP_SSID, AP_PASSWORD);
   DD_DEBUG_WIFI("AP started: %s (%s)\n", AP_SSID, WiFi.softAPIP().toString().c_str());
 }
 
 void WifiManager::stopFallbackAp() {
-  apMode = false;
+  Runtime.apMode = false;
   WiFi.softAPdisconnect(true);
   WiFi.mode(WIFI_STA);
   WiFi.setAutoReconnect(true);

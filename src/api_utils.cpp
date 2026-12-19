@@ -9,22 +9,45 @@
 #include <WiFi.h>
 #include <time.h>
 
+void sendJson(const JsonDocument& doc, int code) {
+  String body;
+  const size_t expected = measureJson(doc);
+  if (doc.overflowed() || !body.reserve(expected) || serializeJson(doc, body) != expected ||
+      body.length() != expected) {
+    server.send(503, "application/json", R"({"error":"Insufficient memory"})");
+    return;
+  }
+  server.send(code, "application/json", body);
+}
+
+bool commitSettings(const JsonDocument& doc) {
+  switch (Settings.commit(doc)) {
+    case DeviceSettings::Result::Saved: return true;
+    case DeviceSettings::Result::Unchanged: sendJsonResponse(200, "ok"); break;
+    case DeviceSettings::Result::Invalid: sendJsonError(400, "Invalid settings"); break;
+    case DeviceSettings::Result::Failed: sendJsonError(500, "Cannot save settings"); break;
+  }
+  return false;
+}
+
+bool flushScenarios() {
+  if (Scenarios.flush()) return true;
+  sendJsonError(500, "Cannot save scenarios");
+  return false;
+}
+
 void sendJsonResponse(int code, const char* message) {
   JsonDocument doc;
   doc["message"] = message;
 
-  String output;
-  serializeJson(doc, output);
-  server.send(code, "application/json", output);
+  sendJson(doc, code);
 }
 
 void sendJsonError(int code, const char* error) {
   JsonDocument doc;
   doc["error"] = error;
 
-  String output;
-  serializeJson(doc, output);
-  server.send(code, "application/json", output);
+  sendJson(doc, code);
 }
 
 void sendCorsHeaders() {
@@ -35,7 +58,8 @@ void sendCorsHeaders() {
 }
 
 bool parseJsonBody(JsonDocument& doc, size_t maxLen) {
-  if (!server.hasArg("plain")) {
+  const String* body = server.jsonBody();
+  if (!body) {
     DEBUG_API("No request body\n");
     sendJsonError(400, "Missing request body");
     return false;
@@ -43,17 +67,17 @@ bool parseJsonBody(JsonDocument& doc, size_t maxLen) {
 
   // Reject oversized bodies before parsing: ArduinoJson's pool grows to fit
   // whatever it is given, and the parsed copy is larger than the text.
-  const String body = server.arg("plain");
-  if (body.length() > maxLen) {
-    DEBUG_API("Request body too large (%u bytes)\n", (unsigned)body.length());
+  if (body->length() > maxLen) {
+    DEBUG_API("Request body too large (%u bytes)\n", (unsigned)body->length());
     sendJsonError(413, "Request body too large");
     return false;
   }
 
-  DeserializationError error = deserializeJson(doc, body);
+  DeserializationError error = deserializeJson(doc, body->c_str(), body->length());
   if (error) {
     DEBUG_API("JSON parse error: %s\n", error.c_str());
-    sendJsonError(400, "Invalid JSON");
+    if (error == DeserializationError::NoMemory) sendJsonError(503, "Insufficient memory");
+    else sendJsonError(400, "Invalid JSON");
     return false;
   }
 
@@ -102,8 +126,8 @@ SystemStatus getSystemStatus() {
   status.freeHeap = ESP.getFreeHeap();
   status.wifiConnected = (WiFi.status() == WL_CONNECTED);
   status.wifiRssi = WiFi.RSSI();
-  status.apMode = apMode;
-  status.ntpSynced = ntpSynced;
+  status.apMode = Runtime.apMode;
+  status.ntpSynced = Runtime.ntpSynced.load();
   status.currentTime = time(nullptr);
   status.activeRelays = Relays.getActiveCount();
   status.activeScenarios = Scenarios.count();

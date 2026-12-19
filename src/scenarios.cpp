@@ -38,52 +38,79 @@ static uint16_t parseId(const char *s)
 void ScenarioManager::begin()
 {
   _scenarios.clear();
-  _dirty = false;
+  _dirty = _saveFailed = false;
   load();
 
   DEBUG_SCENARIO("Loaded %d scenarios\n", count());
 }
 
+static uint16_t persistedId(JsonObjectConst obj)
+{
+  return obj[SKey::ID].is<const char *>() ? parseId(obj[SKey::ID])
+       : obj[SKey::ID].is<uint16_t>() ? obj[SKey::ID].as<uint16_t>() : 0;
+}
+
+bool ScenarioManager::validImport(JsonArrayConst entries) const
+{
+  if (entries.isNull() || entries.size() > MAX_SCENARIOS ||
+      measureJson(entries) > SCENARIOS_MAX_JSON_BYTES) return false;
+  uint16_t ids[MAX_SCENARIOS];
+  size_t n = 0, bytes = 2;
+  for (JsonObjectConst obj : entries) {
+    Scenario s;
+    s.id = persistedId(obj);
+    if (!s.id || parse(obj, s) || !measure(s)) return false;
+    for (size_t i = 0; i < n; ++i)
+      if (ids[i] == s.id) return false;
+    bytes += s.jsonSize + (n ? 1 : 0);
+    if (bytes > SCENARIOS_MAX_JSON_BYTES) return false;
+    ids[n++] = s.id;
+  }
+  return true;
+}
+
+static int nextToken(File &file)
+{
+  int c;
+  do { c = file.read(); } while (c == ' ' || c == '\n' || c == '\r' || c == '\t');
+  return c;
+}
+
+// ArduinoJson stops after a closing object brace. Keep only one parsed object
+// alongside the typed scenarios, including when loading a full configuration.
 void ScenarioManager::load()
 {
   File file = LittleFS.open(SCENARIOS_FILE, "r");
-  if (!file)
-  {
-    DEBUG_SCENARIO("No scenarios file found, starting empty\n");
-    return;
-  }
-
-  JsonDocument doc;
-  DeserializationError err = deserializeJson(doc, file);
-  file.close();
-
-  if (err)
-  {
-    DEBUG_SCENARIO("JSON parse error: %s, starting empty\n", err.c_str());
-    return;
-  }
-
-  // Fully re-validate loaded scenarios. Persisted files can be hand-edited,
-  // imported via /config/import (which writes raw JSON), or written by a
-  // different firmware version.
-  for (JsonObjectConst obj : doc.as<JsonArrayConst>())
-  {
-    if (_scenarios.size() >= MAX_SCENARIOS)
-      break;
-
-    // IDs are persisted as strings; accept plain numbers from hand edits too.
-    uint16_t id = obj[SKey::ID].is<const char *>() ? parseId(obj[SKey::ID])
-                                                   : obj[SKey::ID].as<uint16_t>();
+  if (!file || file.size() > SCENARIOS_MAX_JSON_BYTES || nextToken(file) != '[') return;
+  int token = nextToken(file);
+  if (token == ']') return;
+  while (token == '{') {
+    struct ObjectReader {
+      File &file;
+      bool first;
+      int read() {
+        if (!first) return file.read();
+        first = false;
+        return '{';
+      }
+      size_t readBytes(char *buf, size_t len) { return file.readBytes(buf, len); }
+    } input{file, true};
+    JsonDocument doc;
+    if (deserializeJson(doc, input)) break;
+    JsonObjectConst obj = doc.as<JsonObjectConst>();
     Scenario s;
-    if (id == 0 || indexOfId(id) >= 0 || parse(obj, s) != nullptr)
-    {
-      DEBUG_SCENARIO("Discarding invalid scenario (id=%u)\n", id);
-      continue;
+    s.id = persistedId(obj);
+    if (s.id && indexOfId(s.id) < 0 && !parse(obj, s)) {
+      if (_scenarios.size() >= MAX_SCENARIOS || !measure(s) ||
+          totalJsonSize(-1, s.jsonSize) > SCENARIOS_MAX_JSON_BYTES) break;
+      _scenarios.push_back(std::move(s));
     }
-    s.id = id;
-    measure(s);
-    _scenarios.push_back(std::move(s));
+    token = nextToken(file);
+    if (token == ']' && nextToken(file) == -1) return;
+    if (token != ',') break;
+    token = nextToken(file);
   }
+  _scenarios.clear(); // never run a prefix of a truncated file
 }
 
 void ScenarioManager::save()
@@ -98,6 +125,7 @@ void ScenarioManager::save()
     {
       JsonDocument doc;
       toJson(_scenarios[i], doc.to<JsonObject>(), false);
+      if (doc.overflowed()) return 0;
       if (i > 0)
       {
         if (f.write(static_cast<uint8_t>(',')) != 1)
@@ -114,6 +142,7 @@ void ScenarioManager::save()
     return total + 1;
   });
 
+  _saveFailed = !ok;
   if (!ok)
   {
     // Old file is intact; try again after another debounce period.
@@ -123,6 +152,12 @@ void ScenarioManager::save()
   }
   _dirty = false;
   DEBUG_SCENARIO("Saved %d scenarios to LittleFS\n", count());
+}
+
+bool ScenarioManager::flush()
+{
+  if (_dirty) save();
+  return !_dirty;
 }
 
 void ScenarioManager::markDirty()
@@ -140,443 +175,7 @@ void ScenarioManager::maybeSave(unsigned long now)
 }
 
 // =============================================================================
-// Parsing & validation
-// =============================================================================
-
-// True if `v` is a string longer than maxLen. Non-strings/absent pass (their
-// type is checked separately where it matters).
-static bool tooLong(JsonVariantConst v, size_t maxLen)
-{
-  const char *s = v.as<const char *>();
-  return s && strlen(s) > maxLen;
-}
-
-static const char *parseCondition(JsonObjectConst cond, Condition &c)
-{
-  const char *type = cond[SKey::TYPE];
-  if (!type)
-    return "Condition missing 'type'";
-
-  if (strcmp(type, SVal::TIME) == 0)
-  {
-    if (!cond[SKey::HOUR].is<int>() || !cond[SKey::MINUTE].is<int>())
-    {
-      return "Time condition requires 'hour' and 'minute'";
-    }
-    int hour = cond[SKey::HOUR];
-    int minute = cond[SKey::MINUTE];
-    if (hour < 0 || hour > 23 || minute < 0 || minute > 59)
-    {
-      return "Invalid time values";
-    }
-    c.type = ConditionType::TIME;
-    c.startMin = hour * 60 + minute;
-  }
-  else if (strcmp(type, SVal::TIME_RANGE) == 0)
-  {
-    if (!cond[SKey::START_HOUR].is<int>() || !cond[SKey::START_MINUTE].is<int>() ||
-        !cond[SKey::END_HOUR].is<int>() || !cond[SKey::END_MINUTE].is<int>())
-    {
-      return "timeRange requires startHour, startMinute, endHour, endMinute";
-    }
-    int startHour = cond[SKey::START_HOUR];
-    int startMinute = cond[SKey::START_MINUTE];
-    int endHour = cond[SKey::END_HOUR];
-    int endMinute = cond[SKey::END_MINUTE];
-    if (startHour < 0 || startHour > 23 || endHour < 0 || endHour > 23 ||
-        startMinute < 0 || startMinute > 59 || endMinute < 0 || endMinute > 59)
-    {
-      return "Invalid timeRange values";
-    }
-    if (startHour * 60 + startMinute == endHour * 60 + endMinute)
-    {
-      return "timeRange start and end must differ";
-    }
-    c.type = ConditionType::TIME_RANGE;
-    c.startMin = startHour * 60 + startMinute;
-    c.endMin = endHour * 60 + endMinute;
-  }
-  else if (strcmp(type, SVal::DAY_OF_WEEK) == 0)
-  {
-    JsonArrayConst days = cond[SKey::DAYS];
-    if (days.isNull() || days.size() != 7)
-    {
-      return "dayOfWeek condition requires 'days' array of 7 booleans";
-    }
-    c.type = ConditionType::DAY_OF_WEEK;
-    c.days = 0;
-    for (uint8_t i = 0; i < 7; i++)
-    {
-      if (days[i].as<bool>())
-        c.days |= 1 << i;
-    }
-  }
-  else if (strcmp(type, SVal::SENSOR_VALUE) == 0)
-  {
-    if (!cond[SKey::SENSOR_ID].is<const char *>())
-    {
-      return "sensorValue condition requires 'sensorId'";
-    }
-    if (tooLong(cond[SKey::SENSOR_ID], SCENARIO_MAX_UID_LEN))
-    {
-      return "sensorValue 'sensorId' is too long";
-    }
-    const char *op = cond[SKey::OPERATOR] | "";
-    if (strcmp(op, SVal::OP_GT) == 0)
-      c.op = CompareOp::GT;
-    else if (strcmp(op, SVal::OP_LT) == 0)
-      c.op = CompareOp::LT;
-    else if (strcmp(op, SVal::OP_EQ) == 0)
-      c.op = CompareOp::EQ;
-    else
-      return "sensorValue condition requires 'operator' (gt, lt, eq)";
-    if (!cond[SKey::VALUE].is<float>())
-    {
-      return "sensorValue condition requires 'value'";
-    }
-    c.type = ConditionType::SENSOR_VALUE;
-    c.sensorId = cond[SKey::SENSOR_ID].as<const char *>();
-    c.value = cond[SKey::VALUE].as<float>();
-  }
-  else
-  {
-    return "Unknown condition type";
-  }
-  return nullptr;
-}
-
-static const char *parseAction(JsonObjectConst action, Action &a)
-{
-  const char *type = action[SKey::TYPE];
-  if (!type)
-    return "Action missing 'type'";
-
-  if (strcmp(type, SVal::RELAY) == 0)
-  {
-    if (!action[SKey::RELAY_ID].is<int>())
-    {
-      return "Action missing 'relayId'";
-    }
-    int relayId = action[SKey::RELAY_ID];
-    if (relayId < 1 || relayId > NUM_RELAYS)
-    {
-      return "Invalid relayId in action";
-    }
-    const char *state = action[SKey::STATE] | "";
-    if (strcmp(state, SVal::ON) != 0 && strcmp(state, SVal::OFF) != 0)
-    {
-      return "Action requires 'state' (on or off)";
-    }
-    a.type = ActionType::RELAY;
-    a.relayId = relayId;
-    a.on = strcmp(state, SVal::ON) == 0;
-    // Positive duration is required for "on": a relay turned on by a scenario
-    // is always driven through an auto-off timer, so 0 (no timer = latched on
-    // forever) is rejected to avoid a relay that never closes. An "off"
-    // action keeps a duration it was given (unused), so the GUI gets it back
-    // when the action is switched to "on" again.
-    bool hasDuration = action[SKey::DURATION].is<int>() && action[SKey::DURATION].as<int>() > 0;
-    if (a.on && !hasDuration)
-    {
-      return "Action with state 'on' requires positive 'duration'";
-    }
-    if (hasDuration)
-      a.duration = action[SKey::DURATION].as<int>();
-  }
-  else if (strcmp(type, SVal::DRIVER) == 0)
-  {
-    if (!action[SKey::UID].is<const char *>())
-    {
-      return "driver action requires 'uid'";
-    }
-    if (tooLong(action[SKey::UID], SCENARIO_MAX_UID_LEN))
-    {
-      return "driver action 'uid' is too long";
-    }
-    if (!action[SKey::CMD].is<int>())
-    {
-      return "driver action requires 'cmd'";
-    }
-    if (action[SKey::CMD].as<int>() < 0 || action[SKey::CMD].as<int>() > 255)
-    {
-      return "driver action 'cmd' must be 0-255";
-    }
-    a.type = ActionType::DRIVER;
-    a.uid = action[SKey::UID].as<const char *>();
-    a.cmd = action[SKey::CMD].as<int>();
-  }
-  else if (strcmp(type, SVal::CALL_URL) == 0)
-  {
-    const char *url = action[SKey::URL] | "";
-    if (url[0] == '\0')
-    {
-      return "callUrl action requires 'url'";
-    }
-    if (strncmp(url, "http://", 7) != 0 && strncmp(url, "https://", 8) != 0)
-    {
-      return "callUrl 'url' must start with http:// or https://";
-    }
-    const char *method = action[SKey::METHOD] | "";
-    if (strcmp(method, SVal::GET) != 0 && strcmp(method, SVal::POST) != 0)
-    {
-      return "callUrl action requires 'method' (GET or POST)";
-    }
-    if (strlen(url) > CALL_URL_MAX_URL_LEN)
-    {
-      return "callUrl 'url' is too long";
-    }
-    if (tooLong(action[SKey::HEADERS], CALL_URL_MAX_HEADERS_LEN))
-    {
-      return "callUrl 'headers' is too long";
-    }
-    if (tooLong(action[SKey::BODY], CALL_URL_MAX_BODY_LEN))
-    {
-      return "callUrl 'body' is too long";
-    }
-    a.type = ActionType::CALL_URL;
-    a.url = url;
-    a.post = strcmp(method, SVal::POST) == 0;
-    a.headers = action[SKey::HEADERS] | "";
-    a.body = action[SKey::BODY] | "";
-  }
-  else if (strcmp(type, SVal::DISPLAY_ACT) == 0)
-  {
-    if (!action[SKey::TIMEOUT].is<int>() || action[SKey::TIMEOUT].as<int>() < 0)
-    {
-      return "display action requires non-negative 'timeout'";
-    }
-    static const char *const rowKeys[4] = {SKey::ROW0, SKey::ROW1, SKey::ROW2, SKey::ROW3};
-    for (uint8_t i = 0; i < 4; i++)
-    {
-      if (tooLong(action[rowKeys[i]], SCENARIO_MAX_ROW_LEN))
-      {
-        return "display action row text is too long";
-      }
-    }
-    a.type = ActionType::DISPLAY_TEXT;
-    a.timeout = action[SKey::TIMEOUT].as<int>();
-    for (uint8_t i = 0; i < 4; i++)
-    {
-      a.rows[i] = action[rowKeys[i]] | "";
-    }
-  }
-  else
-  {
-    return "Unknown action type";
-  }
-  return nullptr;
-}
-
-const char *ScenarioManager::parse(JsonObjectConst input, Scenario &out) const
-{
-  if (!input[SKey::NAME].is<const char *>())
-  {
-    return "Missing or invalid 'name'";
-  }
-  if (tooLong(input[SKey::NAME], SCENARIO_MAX_NAME_LEN))
-  {
-    return "'name' is too long";
-  }
-
-  JsonArrayConst conditions = input[SKey::CONDITIONS];
-  if (conditions.isNull())
-  {
-    return "Missing 'conditions' array";
-  }
-  if (conditions.size() == 0)
-  {
-    return "At least one condition is required";
-  }
-  if (conditions.size() > SCENARIO_MAX_CONDITIONS)
-  {
-    return "Too many conditions";
-  }
-  out.conditions.clear();
-  out.conditions.reserve(conditions.size());
-  for (JsonObjectConst cond : conditions)
-  {
-    Condition c;
-    const char *err = parseCondition(cond, c);
-    if (err)
-      return err;
-    out.conditions.push_back(std::move(c));
-  }
-
-  JsonArrayConst actions = input[SKey::ACTIONS];
-  if (actions.isNull())
-  {
-    return "Missing 'actions' array";
-  }
-  if (actions.size() == 0)
-  {
-    return "At least one action is required";
-  }
-  if (actions.size() > SCENARIO_MAX_ACTIONS)
-  {
-    return "Too many actions";
-  }
-  out.actions.clear();
-  out.actions.reserve(actions.size());
-  for (JsonObjectConst action : actions)
-  {
-    Action a;
-    const char *err = parseAction(action, a);
-    if (err)
-      return err;
-    out.actions.push_back(std::move(a));
-  }
-
-  // Optional: re-fire interval (seconds). Absent/0 = fire once on edge.
-  out.repeatInterval = 0;
-  if (!input[SKey::REPEAT_INTERVAL].isNull())
-  {
-    if (!input[SKey::REPEAT_INTERVAL].is<int>() || input[SKey::REPEAT_INTERVAL].as<int>() < 0)
-    {
-      return "repeatInterval must be a non-negative integer (seconds)";
-    }
-    out.repeatInterval = input[SKey::REPEAT_INTERVAL].as<int>();
-  }
-
-  // Enable flag is required and must be a boolean.
-  if (!input[SKey::IS_ACTIVE].is<bool>())
-  {
-    return "isActive must be a boolean";
-  }
-  out.isActive = input[SKey::IS_ACTIVE].as<bool>();
-  out.name = input[SKey::NAME].as<const char *>();
-  return nullptr;
-}
-
-void ScenarioManager::measure(Scenario &s) const
-{
-  JsonDocument doc;
-  toJson(s, doc.to<JsonObject>(), false);
-  s.jsonSize = measureJson(doc);
-}
-
-// =============================================================================
-// Serialization
-// =============================================================================
-
-void ScenarioManager::toJson(const Scenario &s, JsonObject out, bool withRuntime) const
-{
-  char idBuf[6];  // non-const char[]: ArduinoJson copies it
-  snprintf(idBuf, sizeof(idBuf), "%u", s.id);
-  out[SKey::ID] = idBuf;
-  out[SKey::NAME] = s.name;
-
-  JsonArray conditions = out[SKey::CONDITIONS].to<JsonArray>();
-  for (const Condition &c : s.conditions)
-  {
-    JsonObject o = conditions.add<JsonObject>();
-    switch (c.type)
-    {
-    case ConditionType::TIME:
-      o[SKey::TYPE] = SVal::TIME;
-      o[SKey::HOUR] = c.startMin / 60;
-      o[SKey::MINUTE] = c.startMin % 60;
-      break;
-    case ConditionType::TIME_RANGE:
-      o[SKey::TYPE] = SVal::TIME_RANGE;
-      o[SKey::START_HOUR] = c.startMin / 60;
-      o[SKey::START_MINUTE] = c.startMin % 60;
-      o[SKey::END_HOUR] = c.endMin / 60;
-      o[SKey::END_MINUTE] = c.endMin % 60;
-      break;
-    case ConditionType::DAY_OF_WEEK:
-    {
-      o[SKey::TYPE] = SVal::DAY_OF_WEEK;
-      JsonArray days = o[SKey::DAYS].to<JsonArray>();
-      for (uint8_t i = 0; i < 7; i++)
-        days.add((c.days & (1 << i)) != 0);
-      break;
-    }
-    case ConditionType::SENSOR_VALUE:
-      o[SKey::TYPE] = SVal::SENSOR_VALUE;
-      o[SKey::SENSOR_ID] = c.sensorId;
-      o[SKey::OPERATOR] = c.op == CompareOp::GT ? SVal::OP_GT
-                          : c.op == CompareOp::LT ? SVal::OP_LT
-                                                  : SVal::OP_EQ;
-      o[SKey::VALUE] = c.value;
-      break;
-    }
-  }
-
-  JsonArray actions = out[SKey::ACTIONS].to<JsonArray>();
-  for (const Action &a : s.actions)
-  {
-    JsonObject o = actions.add<JsonObject>();
-    switch (a.type)
-    {
-    case ActionType::RELAY:
-      o[SKey::TYPE] = SVal::RELAY;
-      o[SKey::RELAY_ID] = a.relayId;
-      o[SKey::STATE] = a.on ? SVal::ON : SVal::OFF;
-      if (a.duration > 0)
-        o[SKey::DURATION] = a.duration;
-      break;
-    case ActionType::DRIVER:
-      o[SKey::TYPE] = SVal::DRIVER;
-      o[SKey::UID] = a.uid;
-      o[SKey::CMD] = a.cmd;
-      break;
-    case ActionType::CALL_URL:
-      o[SKey::TYPE] = SVal::CALL_URL;
-      o[SKey::URL] = a.url;
-      o[SKey::METHOD] = a.post ? SVal::POST : SVal::GET;
-      if (a.headers.length() > 0)
-        o[SKey::HEADERS] = a.headers;
-      if (a.body.length() > 0)
-        o[SKey::BODY] = a.body;
-      break;
-    case ActionType::DISPLAY_TEXT:
-      o[SKey::TYPE] = SVal::DISPLAY_ACT;
-      o[SKey::ROW0] = a.rows[0];
-      o[SKey::ROW1] = a.rows[1];
-      o[SKey::ROW2] = a.rows[2];
-      o[SKey::ROW3] = a.rows[3];
-      o[SKey::TIMEOUT] = a.timeout;
-      break;
-    }
-  }
-
-  if (s.repeatInterval > 0)
-    out[SKey::REPEAT_INTERVAL] = s.repeatInterval;
-  out[SKey::IS_ACTIVE] = s.isActive;
-
-  if (withRuntime)
-  {
-    if (s.lastRun > 0)
-      out[SKey::LAST_RUN] = (long)s.lastRun;
-    else
-      out[SKey::LAST_RUN] = nullptr;
-  }
-}
-
-void ScenarioManager::serializeEach(const std::function<void(const String &)> &emit) const
-{
-  for (const Scenario &s : _scenarios)
-  {
-    JsonDocument doc;
-    toJson(s, doc.to<JsonObject>(), true);
-    String json;
-    serializeJson(doc, json);
-    emit(json);
-  }
-}
-
-void ScenarioManager::serialize(String &output) const
-{
-  output = "[";
-  bool first = true;
-  serializeEach([&](const String &json) {
-    if (!first)
-      output += ",";
-    first = false;
-    output += json;
-  });
-  output += "]";
-}
+// Size accounting
 
 size_t ScenarioManager::totalJsonSize(int replaced, size_t replacementSize) const
 {
@@ -643,7 +242,7 @@ const char *ScenarioManager::add(JsonObjectConst input, String &outId)
     return err;
 
   s.id = nextId();
-  measure(s);
+  if (!measure(s)) return "Insufficient memory";
   if (totalJsonSize(-1, s.jsonSize) > SCENARIOS_MAX_JSON_BYTES)
   {
     return "Scenario storage is full";
@@ -668,7 +267,7 @@ const char *ScenarioManager::update(const char *id, JsonObjectConst input)
     return err;
 
   s.id = _scenarios[idx].id;
-  measure(s);
+  if (!measure(s)) return "Insufficient memory";
   if (totalJsonSize(idx, s.jsonSize) > SCENARIOS_MAX_JSON_BYTES)
   {
     return "Scenario storage is full";
@@ -710,7 +309,7 @@ void ScenarioManager::recordFire(Scenario &s, time_t now)
   JsonDocument det;
   det["id"] = idBuf;
   det["name"] = s.name;
-  Mqtt.publishEventJson(LogLevel::INFO, LogEvent::SCENARIO_FIRE, det.as<JsonVariantConst>());
+  Mqtt.publishEvent(LogLevel::INFO, LogEvent::SCENARIO_FIRE, det.as<JsonVariantConst>());
 }
 
 void ScenarioManager::check(time_t currentTime)
@@ -746,7 +345,7 @@ void ScenarioManager::check(time_t currentTime)
     // For a relay action this gives a duty cycle: the relay's auto-off timer
     // (its "duration") closes it after `duration` seconds, then the next re-fire
     // re-opens it. duration >= repeatInterval -> effectively always on (the
-    // re-fire is a no-op while the timer is live); duration < repeatInterval ->
+    // re-fire renews the timer without toggling the GPIO); duration < repeatInterval ->
     // pulses on for `duration`, off for `repeatInterval - duration`.
     bool shouldFire = allMatch &&
                       (!s.fired ||
@@ -755,7 +354,7 @@ void ScenarioManager::check(time_t currentTime)
     if (shouldFire)
     {
       DEBUG_SCENARIO("Firing scenario '%s' (id=%u)\n", s.name.c_str(), s.id);
-      executeActions(s.actions, currentTime);
+      executeActions(s);
       recordFire(s, currentTime);
     }
     else if (!allMatch && s.fired) // re-arm for next rising edge
@@ -772,7 +371,7 @@ bool ScenarioManager::run(const char *id, time_t now)
     return false;
 
   Scenario &s = _scenarios[idx];
-  executeActions(s.actions, now);
+  executeActions(s);
 
   // A manual run counts as a fire: record lastRun and set fired so check()
   // treats it as the current edge. This intentionally (a) suppresses an

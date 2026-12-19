@@ -18,7 +18,6 @@
  *
  * Requires Arduino ESP32 core v2.x+ (for UriBraces path parameter support).
  *
- * @version 4.7.1
  */
 
 #include <Arduino.h>
@@ -27,6 +26,8 @@
 #include <ESPmDNS.h>
 #include <ArduinoJson.h>
 #include <time.h>
+#include <esp_sntp.h>
+#include "settings.h"
 #include <esp_task_wdt.h>
 #include <LittleFS.h>
 
@@ -43,6 +44,7 @@
 #include "routes.h"
 #include "DeviceDiscovery.h"
 #include "storage.h"
+#include "config_import.h"
 #include "wifi_manager.h"
 #include "net_worker.h"
 
@@ -50,19 +52,13 @@
 // Global Objects
 // =============================================================================
 
-WebServer server(HTTP_PORT);
+ApiServer server(HTTP_PORT);
 
 // =============================================================================
 // Global State
 // =============================================================================
 
 static unsigned long lastScenarioCheck = 0;
-bool ntpSynced = false;
-bool apMode = false;
-String deviceName = "dripdrop";
-String hostname = MDNS_HOSTNAME;
-String wifiSsid = "";
-String wifiPassword = "";
 
 // =============================================================================
 // Forward Declarations — Setup & Loop Helpers
@@ -71,7 +67,7 @@ String wifiPassword = "";
 void setupMdns();
 void setupNtp();
 void setupWatchdog();
-void loadSettings();
+
 
 // HTTP route registration + handler declarations live in routes.cpp / routes.h.
 
@@ -91,6 +87,8 @@ void setup() {
     DEBUG_PRINTLN(F("LittleFS mount failed!"));
   } else {
     DEBUG_PRINTLN(F("LittleFS mounted"));
+    if (LittleFS.exists("/upload.writing")) LittleFS.remove("/upload.writing");
+    Runtime.configReady = recoverConfigImport();
     // Complete any config write a power cut interrupted, before loading.
     for (const char* path : { SETTINGS_FILE, SCENARIOS_FILE, MODULES_FILE, RELAY_NAMES_FILE }) {
       restoreInterruptedWrite(path);
@@ -101,10 +99,11 @@ void setup() {
   // Every relay change (API, MQTT, timer, scenario) is reported from here.
   Relays.onChange([](uint8_t relayId) { Mqtt.publishRelayState(relayId); });
   Timers.begin();
-  Scenarios.begin();
+  if (Runtime.configReady) Scenarios.begin();
   Modules.begin();
   Display.begin();
-  loadSettings();
+  Settings.load();
+  Timers.setManualMaxOnSec(Settings.manualMaxOnSec);
   Mqtt.begin();
 
   setupWatchdog();
@@ -124,7 +123,7 @@ void setup() {
   DEBUG_PRINTLN(F("\n========================================"));
   DEBUG_PRINTLN(F("Setup complete! Server running."));
   DEBUG_PRINTF("IP Address: %s\n",
-               apMode ? WiFi.softAPIP().toString().c_str()
+               Runtime.apMode ? WiFi.softAPIP().toString().c_str()
                       : WiFi.localIP().toString().c_str());
   DEBUG_PRINTF("Free heap: %lu bytes\n", ESP.getFreeHeap());
   DEBUG_PRINTLN(F("========================================\n"));
@@ -137,28 +136,28 @@ void setup() {
 // =============================================================================
 
 void loop() {
+#if DRIPDROP_DIAGNOSTICS
+  static uint32_t lastLoopMs = millis();
+  const uint32_t start = millis();
+  Runtime.maxLoopMs = max(Runtime.maxLoopMs, uint32_t(start - lastLoopMs));
+  lastLoopMs = start;
+#endif
   server.handleClient();
 
   unsigned long now = millis();
-  time_t currentTime = time(nullptr);
 
   Discovery.handle(now);
 
   WifiMgr.loop(now);
 
-  if (now - lastScenarioCheck >= SCENARIO_CHECK_INTERVAL_MS) {
+  if (Runtime.configReady && now - lastScenarioCheck >= SCENARIO_CHECK_INTERVAL_MS) {
     lastScenarioCheck = now;
 
-    Scenarios.check(currentTime);
-    Timers.check(currentTime);
+    Scenarios.check(time(nullptr));
   }
-
-  // NTP resync is handled automatically in the background by the SNTP client
-  // configured in setupNtp(); no periodic action is required here.
+  Timers.check(millis());
 
   Scenarios.maybeSave(now);
-  // A reconnect attempt can block for several seconds (connect + CONNACK
-  // wait); give it a full watchdog period of its own.
   esp_task_wdt_reset();
   Mqtt.loop(now);
 
@@ -173,15 +172,15 @@ void loop() {
     static bool ipApMode = true;
     static wl_status_t ipWifiStatus = (wl_status_t)0xFF;
     wl_status_t st = WiFi.status();
-    if (displayIp.length() == 0 || apMode != ipApMode || st != ipWifiStatus ||
-        ipHostname != hostname) {
-      ipApMode = apMode;
+    if (displayIp.length() == 0 || Runtime.apMode != ipApMode || st != ipWifiStatus ||
+        ipHostname != Runtime.hostname) {
+      ipApMode = Runtime.apMode;
       ipWifiStatus = st;
-      ipHostname = hostname;
-      displayIp = apMode ? hostname + ".local"
+      ipHostname = Runtime.hostname;
+      displayIp = Runtime.apMode ? Runtime.hostname + ".local"
                          : WiFi.localIP().toString();
     }
-    Display.update(currentTime, apMode, displayIp);
+    Display.update(time(nullptr), Runtime.apMode, displayIp);
   }
 
   esp_task_wdt_reset();
@@ -212,9 +211,9 @@ static String hostnameFromName(const String& name) {
 }
 
 void setupMdns() {
-  hostname = hostnameFromName(deviceName);
-  if (MDNS.begin(hostname.c_str())) {
-    DEBUG_PRINTF("mDNS started: %s.local\n", hostname.c_str());
+  Runtime.hostname = hostnameFromName(Settings.name);
+  if (MDNS.begin(Runtime.hostname.c_str())) {
+    DEBUG_PRINTF("mDNS started: %s.local\n", Runtime.hostname.c_str());
     MDNS.addService("http", "tcp", HTTP_PORT);
     MDNS.addService("dripdrop", "tcp", HTTP_PORT);
   } else {
@@ -254,6 +253,7 @@ void setupNtp() {
   // configTzTime (not configTime) so DST follows the calendar instead of
   // being applied as a fixed offset all year. It sets TZ before the mktime()
   // in buildTimestamp() below, so the fallback is interpreted as local time.
+  sntp_set_time_sync_notification_cb([](struct timeval*) { Runtime.ntpSynced.store(true); });
   configTzTime(TIMEZONE_POSIX, NTP_SERVER_PRIMARY, NTP_SERVER_SECONDARY);
 
   // Set clock to compile-time as fallback so scenarios run even without NTP.
@@ -261,7 +261,6 @@ void setupNtp() {
   time_t fallback = buildTimestamp();
   struct timeval tv = { fallback, 0 };
   settimeofday(&tv, nullptr);
-  ntpSynced = true;
 
   DEBUG_PRINTF("Fallback time set to build timestamp: %ld\n", (long)fallback);
   DEBUG_PRINTLN(F("NTP configured"));
@@ -280,47 +279,4 @@ void setupWatchdog() {
   } else {
     DEBUG_PRINTF("Watchdog enabled (%lus timeout)\n", WATCHDOG_TIMEOUT_MS / 1000);
   }
-}
-
-void loadSettings() {
-  File file = LittleFS.open(SETTINGS_FILE, "r");
-  if (!file) return;
-
-  JsonDocument doc;
-  if (deserializeJson(doc, file) == DeserializationError::Ok) {
-    if (doc["name"].is<const char*>())      deviceName = doc["name"].as<const char*>();
-
-    if (doc["mqttEnabled"].is<bool>())        Mqtt.setEnabled(doc["mqttEnabled"].as<bool>());
-    if (doc["mqttServer"].is<const char*>()) Mqtt.setServer(doc["mqttServer"].as<const char*>(), doc["mqttPort"] | MQTT_PORT);
-    if (doc["mqttUser"].is<const char*>())   Mqtt.setCredentials(doc["mqttUser"].as<const char*>(), doc["mqttPassword"] | "");
-
-    if (doc["manualMaxOnSec"].is<uint32_t>() && doc["manualMaxOnSec"].as<uint32_t>() <= MAX_TIMER_DURATION_SEC) {
-      Timers.setManualMaxOnSec(doc["manualMaxOnSec"].as<uint32_t>());
-    }
-
-    if (doc["wifiSsid"].is<const char*>())     wifiSsid = doc["wifiSsid"].as<const char*>();
-    if (doc["wifiPassword"].is<const char*>()) wifiPassword = doc["wifiPassword"].as<const char*>();
-  }
-  file.close();
-  DEBUG_PRINTF("Settings loaded (name=%s)\n", deviceName.c_str());
-}
-
-void saveSettings() {
-  JsonDocument doc;
-  doc["name"]     = deviceName;
-
-  doc["mqttEnabled"]  = Mqtt.getEnabled();
-  if (Mqtt.getServer().length() > 0) {
-    doc["mqttServer"]   = Mqtt.getServer();
-    doc["mqttPort"]     = Mqtt.getPort();
-    doc["mqttUser"]     = Mqtt.getUser();
-    if (Mqtt.getPassword().length() > 0) doc["mqttPassword"] = Mqtt.getPassword();
-  }
-
-  doc["manualMaxOnSec"] = Timers.getManualMaxOnSec();
-
-  if (wifiSsid.length() > 0)     doc["wifiSsid"]     = wifiSsid;
-  if (wifiPassword.length() > 0) doc["wifiPassword"] = wifiPassword;
-
-  writeJsonAtomic(SETTINGS_FILE, doc.as<JsonVariantConst>());
 }

@@ -6,16 +6,18 @@
  * file, preserving root-level config) and then flashes the firmware and reboots.
  *
  * Mirrors the existing push-based OTA (handlers_ota.cpp) and reuses the
- * HTTPS-with-setInsecure pattern from scenario_actions.cpp.
+ * HTTPS-with-setInsecure pattern from net_worker.cpp.
  */
 
 #include <HTTPClient.h>
+#include <StreamString.h>
 #include <WiFiClientSecure.h>
 #include <Update.h>
 #include <LittleFS.h>
 #include <esp_task_wdt.h>
 #include <memory>
 #include "api_utils.h"
+#include "relays.h"
 #include "config.h"
 
 // Single source of truth for the update source. Swap this for a settings-backed
@@ -39,8 +41,9 @@ static int beginGet(HTTPClient& http, std::unique_ptr<WiFiClientSecure>& tls, co
   http.setTimeout(UPDATE_HTTP_TIMEOUT_MS);
   http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);  // GitHub release assets 302 to a CDN
   if (url.startsWith("https://")) {
-    // HTTPS: cert verification skipped — standard for embedded devices
-    tls.reset(new WiFiClientSecure);
+    // This client does not verify the server certificate.
+    tls.reset(new (std::nothrow) WiFiClientSecure);
+    if (!tls) return -1;
     tls->setInsecure();
     tls->setHandshakeTimeout(UPDATE_HTTP_TIMEOUT_MS / 1000);  // default is 120 s
     if (!http.begin(*tls, url)) return -1;
@@ -50,7 +53,30 @@ static int beginGet(HTTPClient& http, std::unique_ptr<WiFiClientSecure>& tls, co
   return http.GET();
 }
 
-// Download `url` into `fsPath` on LittleFS, creating parent dirs as needed.
+// HTTPClient handles chunked responses. Bound the decoded bytes even when
+// the remote server does not supply a Content-Length.
+class ManifestBuffer : public StreamString {
+public:
+  size_t write(const uint8_t* data, size_t size) override {
+    if (size > MAX_JSON_BODY_LEN - length()) return 0;
+    return StreamString::write(data, size);
+  }
+  size_t write(uint8_t data) override { return write(&data, 1); }
+};
+
+static bool validDashboard(JsonArrayConst paths) {
+  bool hasIndex = false;
+  for (JsonVariantConst entry : paths) {
+    const char* path = entry.as<const char*>();
+    if (!path || strlen(path) != entry.as<JsonString>().size()) return false;
+    if (*path == '/') ++path;
+    if (!*path || *path == '/' || strstr(path, "../") || strchr(path, '\\')) return false;
+    if (!strcmp(path, "index.html.gz") || !strcmp(path, "index.html")) hasIndex = true;
+  }
+  return hasIndex;
+}
+
+// Stream one dashboard asset to LittleFS, creating parent directories as needed.
 static bool downloadToFile(const String& url, const String& fsPath) {
   std::unique_ptr<WiFiClientSecure> tls;
   HTTPClient http;
@@ -72,11 +98,14 @@ static bool downloadToFile(const String& url, const String& fsPath) {
     return false;
   }
 
+  int expected = http.getSize();
   int written = http.writeToStream(&f);
   f.close();
   http.end();
 
-  if (written < 0) {
+  File check = LittleFS.open(fsPath, "r");
+  if (written < 0 || (expected >= 0 && written != expected) || !check ||
+      check.size() != static_cast<size_t>(written)) {
     DEBUG_PRINTF("[UPD] write %s failed: %d\n", fsPath.c_str(), written);
     return false;
   }
@@ -103,7 +132,7 @@ static bool downloadFirmware(const String& url) {
   }
 
   size_t written = Update.writeStream(*http.getStreamPtr());
-  bool ok = Update.end(true);
+  bool ok = Update.end(len <= 0);
   http.end();
 
   if (!ok || written == 0) {
@@ -139,14 +168,20 @@ static bool isNewerVersion(const char* remote, const char* current) {
 }
 
 void handleSystemUpdate() {
+  if (Relays.getActiveCount()) {
+    sendJsonError(409, "Stop irrigation before updating");
+    return;
+  }
+  if (!flushScenarios()) return;
   const String base = getUpdateBaseUrl();
 
   // Everything below blocks on the network, including the manifest fetch.
   WatchdogPause wdtPause;
 
   // 1. Fetch + parse the manifest
-  String body;
+  JsonDocument doc;
   {
+    ManifestBuffer body;
     std::unique_ptr<WiFiClientSecure> tls;
     HTTPClient http;
     int code = beginGet(http, tls, base + "/manifest.json");
@@ -156,14 +191,14 @@ void handleSystemUpdate() {
       sendJsonError(502, "Failed to fetch manifest");
       return;
     }
-    body = http.getString();
+    const int expected = http.getSize();
+    const int received = expected > (int)MAX_JSON_BODY_LEN ? -1 : http.writeToStream(&body);
     http.end();
-  }
-
-  JsonDocument doc;
-  if (deserializeJson(doc, body)) {
-    sendJsonError(502, "Invalid manifest");
-    return;
+    if (received <= 0 || (expected >= 0 && received != expected) ||
+        deserializeJson(doc, body.c_str(), body.length())) {
+      sendJsonError(502, "Invalid manifest");
+      return;
+    }
   }
 
   const char* remoteVersion = doc["firmware"]["version"] | "";
@@ -179,17 +214,18 @@ void handleSystemUpdate() {
     resp["status"]    = "up-to-date";
     resp["current"]   = FIRMWARE_VERSION;
     resp["available"] = remoteVersion;
-    String out;
-    serializeJson(resp, out);
-    server.send(200, "application/json", out);
+    sendJson(resp);
     return;
   }
 
   // 3. Refresh the webapp file-by-file (root-level config is left untouched)
+  if (!validDashboard(doc["webapp"])) {
+    sendJsonError(502, "Invalid webapp manifest");
+    return;
+  }
   removeDirRecursive("/webapp");
   for (JsonVariant v : doc["webapp"].as<JsonArray>()) {
     const char* rel = v.as<const char*>();
-    if (!rel || strlen(rel) == 0) continue;
     String relPath = rel;
     if (relPath.startsWith("/")) relPath = relPath.substring(1);
     if (!downloadToFile(base + "/webapp/" + relPath, String("/webapp/") + relPath)) {

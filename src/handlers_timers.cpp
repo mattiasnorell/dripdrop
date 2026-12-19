@@ -11,7 +11,8 @@
 #include <time.h>
 
 void handleTimerGet() {
-  time_t now = time(nullptr);
+  const time_t now = time(nullptr);
+  const uint32_t ms = millis();
 
   JsonDocument doc;
   JsonArray arr = doc.to<JsonArray>();
@@ -22,17 +23,13 @@ void handleTimerGet() {
 
     JsonObject obj = arr.add<JsonObject>();
     obj["relayId"] = timer->relayId;
-    obj["endTime"] = timer->endTime;
-    obj["active"] = timer->isActive(now);
-
-    if (timer->isActive(now)) {
-      obj["remaining"] = static_cast<long>(timer->endTime - now);
-    }
+    const uint32_t remaining = timer->remaining(ms);
+    obj["endTime"] = remaining ? static_cast<int64_t>(now) + remaining : -1;
+    obj["active"] = remaining > 0;
+    if (remaining) obj["remaining"] = remaining;
   }
 
-  String output;
-  serializeJson(doc, output);
-  server.send(200, "application/json", output);
+  sendJson(doc);
 }
 
 void handleTimerPost() {

@@ -4,7 +4,7 @@
  * Records callUrl requests instead of performing them; scenario tests do not
  * exercise real HTTP.
  */
-#include "../../src/net_worker.h"
+#include "../src/net_worker.h"
 
 static int s_callUrlCount = 0;
 
@@ -13,7 +13,12 @@ void stub_resetCallUrlCount() { s_callUrlCount = 0; }
 
 void netWorkerBegin() {}
 
-bool netWorkerPost(std::function<void()>) { return true; }
+void (*stubJob)() = nullptr;
+bool netWorkerPost(void (*job)()) {
+  if (stubJob) return false;
+  stubJob = job;
+  return true;
+}
 
 bool netWorkerCallUrl(const String&, bool, const String&, const String&) {
   s_callUrlCount++;

@@ -44,37 +44,44 @@ Pins are set in `RELAY_PINS` in `src/config.h`. Avoid strapping pins (0, 2, 5, 1
 ```
 dripdrop/
 ├── src/
-│   ├── dripdrop.cpp          # setup(), loop(), settings load/save, mDNS, NTP
+│   ├── dripdrop.cpp          # setup(), loop(), mDNS, NTP
 │   ├── routes.cpp/h          # HTTP route table (CORS + API key check per route)
 │   ├── config.h              # Compile-time configuration
+│   ├── settings.cpp/h        # Validated persistent settings and runtime status
+│   ├── config_import.cpp/h   # Validate, stage and resume config restores
 │   ├── types.h               # Shared structs and enums
 │   ├── api_utils.cpp/h       # Shared HTTP helpers (auth, CORS, JSON responses)
 │   ├── relays.cpp/h          # RelayController — GPIO control, state, change hook
 │   ├── timers.cpp/h          # TimerManager — timed relay activation, manual failsafe
-│   ├── scenarios.cpp/h       # ScenarioManager — parsing, persistence, CRUD, check/run
+│   ├── scenarios.cpp/h       # ScenarioManager — persistence, CRUD, check/run
+│   ├── scenario_parse.cpp    # Validate and parse scenario inputs
+│   ├── scenario_json.cpp     # Measure and serialize scenarios
 │   ├── scenario_eval.cpp     # Scenario condition evaluation
 │   ├── scenario_actions.cpp  # Scenario action execution
 │   ├── scenario_keys.h       # Scenario JSON key/value constants
 │   ├── modules.cpp/h         # ModuleManager — I²C module scan, registration, readings, commands
 │   ├── mqtt.cpp/h            # MqttManager — telemetry and remote control
-│   ├── net_worker.cpp/h      # Background task for blocking network work (callUrl, DNS)
+│   ├── net_worker.cpp/h      # Background task for callUrl and MQTT connection setup
 │   ├── wifi_manager.cpp/h    # WiFi station/AP state machine
 │   ├── storage.cpp/h         # Atomic (write-then-rename) file writes
 │   ├── display.cpp/h         # DisplayController — 20×4 I²C LCD
 │   ├── DeviceDiscovery.cpp/h # UDP announce/discover
 │   ├── handlers_*.cpp        # HTTP handlers, one file per API area
 │   └── AppHtml.h             # WiFi provisioning page (served when no webapp is installed)
-├── data/                     # LittleFS image contents (webapp placed here by the Docker build)
+├── data/                     # Local PlatformIO filesystem input. Docker builds its own image.
 ├── test/
 │   ├── stubs/                # Arduino/hardware stubs for native tests
+│   ├── test_api/             # HTTP handlers, OTA and configuration round trips
+│   ├── test_network/         # MQTT and UDP discovery
+│   ├── test_storage/         # File recovery, settings and imports
 │   ├── test_modules/         # ModuleManager tests
 │   ├── test_scenarios/       # ScenarioManager tests
 │   └── test_timers/          # TimerManager tests
-├── Dockerfile                # Two-stage build: React webapp + ESP32 firmware
+├── Dockerfile                # Build dashboard and firmware, then export artifacts with BusyBox
 ├── docker-compose.yml        # Build service — outputs firmware.bin, littlefs.bin, webapp/
 ├── Makefile                  # Build and OTA deployment targets
-├── ota.sh                    # Build, then push webapp + firmware to DEVICE_IPS
-├── partitions.csv            # Flash layout (2 × 1.5 MB app slots, 896 KB LittleFS)
+├── ota.sh                    # Build, then upload firmware and dashboard per device
+├── partitions.csv            # Flash layout (2 × 1.5 MiB app slots, 896 KiB LittleFS)
 └── platformio.ini
 ```
 
@@ -88,7 +95,9 @@ dripdrop/
 | `/modules.json` | Registered I²C modules | `/modules` API |
 | `/relay_names.json` | Custom relay names | `/relays/{id}` API |
 
-Config files are written atomically: to `<file>.tmp`, checked for size after closing, then renamed. A power cut or full disk never leaves a truncated file, and a write interrupted mid-rename is completed at the next boot. Webapp updates leave the root config files untouched.
+Each save writes `<file>.writing`, checks its size after close and renames it over the live file. Boot discards unfinished writes. For older firmware, a parseable `.tmp` file can restore a missing original. Dashboard updates leave root config files untouched.
+
+Scenario edits are saved after two seconds of inactivity. A power loss during this window can lose pending edits. Failed saves are retried and set `scenarioSaveFailed` in `/system/status`. Export, import, reboot and OTA flush pending edits before proceeding.
 
 ## Building
 
@@ -107,6 +116,8 @@ API_KEY=
 
 The Docker build clones and builds the webapp, gzips its text assets (the device serves the `.gz` files with `Content-Encoding: gzip`), and builds the firmware and LittleFS image.
 
+`make build` uses the Compose `export` target to unpack the files into `build/` with BusyBox. The default Dockerfile target is a non-runnable `scratch` image containing only `/artifacts.tar.gz`. To save that archive directly, set `WEBAPP_REPO` in your shell and run `docker build --build-arg WEBAPP_REPO --output type=local,dest=build .`.
+
 ### Makefile targets
 
 | Target | Description |
@@ -117,7 +128,7 @@ The Docker build clones and builds the webapp, gzips its text assets (the device
 | `make ota-firmware` | Upload the firmware binary |
 | `make ota-fs` | Replace the entire LittleFS image (wipes config — use with care) |
 | `make flash` | USB flash: firmware only |
-| `make flash-all` | USB flash: firmware + LittleFS (fresh device only) |
+| `make flash-all` | USB flash with local firmware and the dashboard from the Docker build (replaces all config) |
 | `make size` | Report firmware flash/RAM usage |
 | `make clean` | Remove `build/` |
 
@@ -157,6 +168,8 @@ pio test -e native
 pio test -e native -f test_scenarios   # a single suite
 ```
 
+Native tests compile the production sources listed in `platformio.ini` with hardware stubs. See [ESP32 verification](docs/verification.md) for memory measurements, diagnostic fields and device checks.
+
 ## Configuration
 
 Runtime settings — WiFi credentials, device name, MQTT, and the manual on-time limit — are set through the API or the dashboard and stored in `/settings.json`.
@@ -178,6 +191,7 @@ or as build flags in `platformio.ini` (`-DAPI_KEY=\"...\"`). The other settings 
 | `MQTT_SERVER`, `MQTT_PORT`, `MQTT_USER`, `MQTT_PASSWORD` | `""`, `1883`, `""`, `""` | Broker used when MQTT is enabled without a server set via the API |
 | `LCD_I2C_ADDR` | `0x27` | LCD backpack address (`0x27` or `0x3F`) |
 | `UPDATE_BASE_URL` | GitHub latest release | Where `/system/update` fetches `manifest.json` and files |
+| `DRIPDROP_DIAGNOSTICS` | `0` | Enable extra heap, stack, queue and loop measurements in `/system/status` |
 | `DEBUG_ENABLED` | `0` (set in `platformio.ini`) | Serial debug output |
 | `NUM_RELAYS`, `RELAY_PINS`, `RELAY_ACTIVE_HIGH` | `4`, `{25, 26, 27, 32}`, `false` | Relay hardware |
 | `MAX_SCENARIOS` | `16` | Maximum number of scenarios |
@@ -224,7 +238,7 @@ A missing key returns `401`, a wrong one `403`.
 | GET | `/system/time` | `{"unixTime", "synced", "formatted", "dayOfWeek"}` |
 | POST | `/system/time` | Set the clock `{"unixTime": 1767225600}` |
 | GET | `/system/name` | Device name |
-| POST | `/system/name` | Set device name `{"name": "garden"}` — also sets the mDNS hostname (`garden.local`) and MQTT topic prefix |
+| POST | `/system/name` | Set device name (1–63 bytes) `{"name": "garden"}` — also sets the mDNS hostname (`garden.local`) and MQTT topic prefix |
 | GET | `/system/wifi` | `{"ssid", "connected", "apMode"}` |
 | POST | `/system/wifi` | Set WiFi credentials `{"ssid": "...", "password": "..."}` and reconnect |
 | GET | `/system/mqtt` | MQTT settings and connection status (the password is never returned) |
@@ -234,7 +248,7 @@ A missing key returns `401`, a wrong one `403`.
 | POST | `/system/update` | Self-update (see [OTA](#ota-updates)) |
 | POST | `/system/reboot` | Reboot |
 
-Until NTP syncs, the clock starts at the firmware build time and scenarios run on it.
+The clock starts at firmware build time and scenarios use that clock. `ntpSynced` becomes true on an SNTP notification. Manually setting the clock clears it until the next sync.
 
 ### Relays
 
@@ -270,6 +284,8 @@ Relay list response:
 | GET | `/timers` | Timer state per relay: `relayId`, `endTime`, `active`, `remaining` |
 | POST | `/relays/{id}/timer` | Turn the relay on for `{"duration": 300}` seconds (1–86400) |
 | DELETE | `/relays/{id}/timer` | Cancel the timer and turn the relay off |
+
+Relay timers and the manual failsafe use elapsed milliseconds. Each timed output has an independent ESP32 one-shot timer that deactivates its GPIO even when the main loop is busy. The next loop check reconciles the logical state and publishes the change. If the cutoff cannot be armed, the output stays off. Changing the clock shifts the projected Unix `endTime` while `remaining` continues counting down in whole seconds, rounded up.
 
 ### Control priority
 
@@ -342,10 +358,12 @@ Modules are Arduino Nano-based I²C devices (addresses `0x08`–`0x77`). Each is
 | GET | `/modules` | Registered modules |
 | POST | `/modules/scan` | Scan the I²C bus; returns discovered modules |
 | POST | `/modules/{uid}/register` | Register a module from the last scan |
-| POST | `/modules/{uid}` | Update `customName`, `unit` (max 4 chars) and/or `publish` |
+| POST | `/modules/{uid}` | Update `customName` (31 bytes), `unit` (4 bytes) and/or `publish` |
 | DELETE | `/modules/{uid}` | Unregister |
 | GET | `/modules/{uid}/reading` | Current reading `{"value": 22.5}` |
 | POST | `/modules/{uid}/command` | Send `{"cmd": 1}` to a driver module |
+
+Omitted fields keep their values. Set `customName` or `unit` to `null` to clear it. A scan returns one response and checks relay timers between I²C probes.
 
 `/modules/{uid}/command` returns `404` if the UID isn't registered and `422` if the module isn't a driver or doesn't acknowledge. Set `publish: false` to keep a sensor's readings off MQTT.
 
@@ -366,7 +384,7 @@ Scan results have `addr`, `uid`, `role`, `type`, `version` and `registered`.
 
 ### MQTT
 
-MQTT is off by default. Configure it with `POST /system/mqtt`:
+MQTT is off by default. A background task handles broker lookup and connection attempts. This example enables it with `POST /system/mqtt`.
 ```json
 {
   "enabled": true,
@@ -413,9 +431,13 @@ Topics are prefixed `dripdrop/<device-name>`.
 | GET | `/config/export` | `{"settings", "scenarios", "modules", "relayNames"}` — the contents of the config files (`null` if missing) |
 | POST | `/config/import` | Write back the files present in the bundle, then reboot |
 
-The export leaves out the WiFi and MQTT passwords. On import, a bundle without passwords keeps the device's current ones if it points at the same WiFi network, or the same MQTT broker and user. Imported scenarios are validated at boot; invalid ones are dropped.
+The export leaves out the WiFi and MQTT passwords. On import, a bundle without passwords keeps the device's current ones if it points at the same WiFi network, or the same MQTT broker and user.
+
+The import limit is 32 KiB, including at most 16 KiB of stored scenario JSON. Omitted or `null` sections are skipped. Invalid bundles return HTTP 400 before replacement. Storage errors return HTTP 500. Valid sections are staged together. After `/import.ready` is written, a reboot resumes any unfinished replacements. If recovery fails, `configReady` stays false and automatic scenarios stay paused. Check the filesystem and reboot to retry.
 
 ### OTA updates
+
+Firmware uploads, whole-filesystem uploads and self-updates return HTTP 409 while any relay is on. Wait for watering to finish before retrying.
 
 **Push** — upload a binary (multipart form):
 
@@ -438,7 +460,7 @@ The device reboots after a successful upload.
 }
 ```
 
-If `firmware.version` is newer than the running firmware, the device replaces `/webapp` with the listed files (fetched from `<UPDATE_BASE_URL>/webapp/<file>`), flashes the firmware and reboots. Otherwise it returns `{"status": "up-to-date", "current", "available"}`. Failures return `502`.
+The manifest must fit within 8 KiB. For an update, the dashboard list must include `index.html` or `index.html.gz`. If `firmware.version` is newer than the running firmware, the device replaces `/webapp` with the listed files (fetched from `<UPDATE_BASE_URL>/webapp/<file>`), flashes the firmware and reboots. Otherwise it returns `{"status": "up-to-date", "current", "available"}`. Failures return `502`.
 
 ## Device Discovery
 
@@ -448,7 +470,7 @@ The device answers `{"type":"DISCOVER"}` UDP packets on port `DISCOVERY_PORT` (d
 { "type": "ANNOUNCE", "mac": "...", "hostname": "garden.local", "name": "garden", "ip": "...", "fw_version": "4.7.1" }
 ```
 
-Discovery runs only while connected as a station.
+Discovery runs only while connected as a station and polls UDP at most once every 50 ms.
 
 ## Display
 
@@ -463,7 +485,7 @@ The optional LCD shows the firmware version, IP address (or the hostname in AP m
 **Scenarios not running**
 - Check `isActive` is `true`.
 - Check the device time with `GET /system/time` and that `TIMEZONE_POSIX` matches your location.
-- Scenarios fire on the rising edge: if the conditions were already true at boot, they fire after the conditions go false and true again (or set `repeatInterval`).
+- An enabled scenario can fire on the first matching check after boot. Further runs require a false-to-true transition or a configured `repeatInterval`.
 - Relays that are manually on or running a user timer are skipped.
 
 **Relay switches off by itself**

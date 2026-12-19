@@ -14,30 +14,32 @@ void TimerManager::begin()
   for (uint8_t i = 0; i < NUM_RELAYS; i++)
   {
     _timers[i].relayId = i + 1;
-    _timers[i].endTime = -1; // Inactive
+    _timers[i].cancel(); // Inactive
     _timers[i].source = RelaySource::NONE;
   }
   DEBUG_PRINTLN(F("Timers initialized"));
 }
 
-void TimerManager::check(time_t currentTime)
+void TimerManager::check(uint32_t nowMs)
 {
   for (uint8_t i = 0; i < NUM_RELAYS; i++)
   {
-    if (_timers[i].endTime < 0)
+    if (_timers[i].durationMs == 0)
       continue; // Inactive timer
 
     Relay *relay = Relays.getRelay(i);
     if (!relay)
       continue;
 
-    if (_timers[i].endTime > currentTime)
+    if (_timers[i].remaining(nowMs))
     {
       // Timer still active - ensure relay is on, restoring the logical owner
       // that started the timer (TIMER for user timers, SCENARIO for auto-shutoff)
       if (!relay->isOn)
       {
-        Relays.setState(i, true, _timers[i].source);
+        const uint32_t elapsed = nowMs - _timers[i].startedMs;
+        Relays.setState(i, true, _timers[i].source, _timers[i].durationMs - elapsed);
+        if (!relay->isOn) _timers[i].cancel();
       }
     }
     else
@@ -45,13 +47,10 @@ void TimerManager::check(time_t currentTime)
       // Timer expired - turn off relay
       uint8_t relayId = _timers[i].relayId;
       DEBUG_PRINTF("Timer expired for relay %d\n", relayId);
-      _timers[i].endTime = -1;
-
-      char det[32];
-      snprintf(det, sizeof(det), "{\"relayId\":%d}", relayId);
-      Mqtt.publishEvent(LogLevel::INFO, LogEvent::TIMER_EXPIRE, det);
-
+      _timers[i].cancel();
       releaseRelay(i);
+
+      Mqtt.publishRelayEvent(LogEvent::TIMER_EXPIRE, relayId);
     }
   }
 }
@@ -71,23 +70,23 @@ bool TimerManager::start(uint8_t relayId, uint32_t durationSeconds, RelaySource 
     return false;
   }
 
-  time_t now = time(nullptr);
-  _timers[index].endTime = now + durationSeconds;
+  _timers[index].startedMs = millis();
+  _timers[index].durationMs = durationSeconds * 1000U;
   _timers[index].source = source;
 
   // Start the relay immediately under the requested logical owner. If it was
   // already on under that owner, still report the new timer.
-  if (!Relays.setState(index, true, source))
+  const bool changed = Relays.setState(index, true, source, _timers[index].durationMs);
+  if (!Relays.getState(index)) {
+    _timers[index].cancel();
+    return false;
+  }
+  if (!changed)
   {
     Relays.notifyChanged(index);
   }
 
-  DEBUG_PRINTF("Timer started for relay %d: %lu seconds (ends at %ld)\n",
-               relayId, durationSeconds, _timers[index].endTime);
-
-  char det[64];
-  snprintf(det, sizeof(det), "{\"relayId\":%d,\"duration\":%lu}", relayId, (unsigned long)durationSeconds);
-  Mqtt.publishEvent(LogLevel::INFO, LogEvent::TIMER_START, det);
+  Mqtt.publishRelayEvent(LogEvent::TIMER_START, relayId, durationSeconds);
 
   return true;
 }
@@ -100,20 +99,18 @@ bool TimerManager::abort(uint8_t relayId)
     return false;
   }
 
-  if (_timers[index].endTime < 0)
+  if (_timers[index].durationMs == 0)
   {
     return false; // No timer to abort
   }
 
-  _timers[index].endTime = -1;
+  _timers[index].cancel();
 
   releaseRelay(index);
 
   DEBUG_PRINTF("Timer aborted for relay %d\n", relayId);
 
-  char det[32];
-  snprintf(det, sizeof(det), "{\"relayId\":%d}", relayId);
-  Mqtt.publishEvent(LogLevel::INFO, LogEvent::TIMER_ABORT, det);
+  Mqtt.publishRelayEvent(LogEvent::TIMER_ABORT, relayId);
 
   return true;
 }
@@ -126,9 +123,12 @@ bool TimerManager::manualOn(uint8_t relayId)
 
   if (_manualMaxOnSec == 0)
   {
-    // No limit: on until someone turns it off. A running timer is left in
-    // place, but manual control outranks it when it expires.
-    Relays.setState(index, true, RelaySource::MANUAL);
+    // An unlimited manual ON supersedes any previous deadline, including a
+    // manual failsafe started before the user changed the limit to zero.
+    const bool hadTimer = _timers[index].durationMs != 0;
+    _timers[index].cancel();
+    if (!Relays.setState(index, true, RelaySource::MANUAL) && hadTimer)
+      Relays.notifyChanged(index);
     return true;
   }
   return start(relayId, _manualMaxOnSec, RelaySource::MANUAL);
@@ -151,7 +151,7 @@ void TimerManager::abortAll()
 {
   for (uint8_t i = 0; i < NUM_RELAYS; i++)
   {
-    if (_timers[i].endTime >= 0)
+    if (_timers[i].durationMs != 0)
     {
       abort(_timers[i].relayId);
     }
@@ -172,24 +172,56 @@ const Timer *TimerManager::get(uint8_t index) const
   return &_timers[index];
 }
 
-bool TimerManager::isActive(uint8_t relayId, time_t currentTime) const
+bool TimerManager::isActive(uint8_t relayId, uint32_t nowMs) const
 {
   int8_t index = Relays.findByRelayId(relayId);
   if (index < 0)
     return false;
-  return _timers[index].isActive(currentTime);
+  return _timers[index].remaining(nowMs) > 0;
 }
 
-uint32_t TimerManager::getRemainingSeconds(uint8_t relayId, time_t currentTime) const
+uint32_t TimerManager::getRemainingSeconds(uint8_t relayId, uint32_t nowMs) const
 {
   int8_t index = Relays.findByRelayId(relayId);
   if (index < 0)
     return 0;
 
-  if (!_timers[index].isActive(currentTime))
-  {
-    return 0;
-  }
+  return _timers[index].remaining(nowMs);
+}
 
-  return static_cast<uint32_t>(_timers[index].endTime - currentTime);
+void TimerManager::off(uint8_t relayId)
+{
+  int8_t index = Relays.findByRelayId(relayId);
+  if (index < 0) return;
+  abort(relayId);
+  Relays.setState(index, false, RelaySource::NONE);
+}
+
+void TimerManager::allOff()
+{
+  abortAll();
+  Relays.allOff();
+}
+
+void TimerManager::scenario(uint8_t relayId, bool on, uint32_t seconds, bool renew)
+{
+  int8_t index = Relays.findByRelayId(relayId);
+  if (index < 0) return;
+  const Relay* relay = Relays.getRelay(index);
+  if (relay->isManuallyControlled() || relay->isTimerControlled()) return;
+  if (!on) {
+    off(relayId);
+    return;
+  }
+  if (seconds > MAX_SCENARIO_DURATION_SEC) seconds = MAX_SCENARIO_DURATION_SEC;
+  if (relay->isOn && isActive(relayId, millis())) {
+    // An overlapping repeat extends the deadline without toggling the GPIO.
+    if (renew && _timers[index].durationMs == seconds * 1000U) {
+      _timers[index].startedMs = millis();
+      Relays.setState(index, true, RelaySource::SCENARIO, _timers[index].durationMs);
+      if (!relay->isOn) _timers[index].cancel();
+    }
+    return;
+  }
+  start(relayId, seconds, RelaySource::SCENARIO);
 }

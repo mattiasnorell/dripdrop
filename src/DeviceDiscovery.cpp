@@ -7,14 +7,7 @@
 #include <WiFi.h>
 #include <ArduinoJson.h>
 
-// Shared state defined in dripdrop.cpp (see api_utils.h). Re-declared locally
-// to avoid pulling the WebServer-heavy api_utils.h into this network module,
-// mirroring how mqtt.cpp references deviceName.
-extern String deviceName;
-extern String hostname;
-extern bool apMode;
-
-// Largest ANNOUNCE payload is comfortably under 200 bytes; round up for headroom.
+#include "settings.h"
 static constexpr size_t DISCOVERY_PAYLOAD_MAX = 256;
 
 DeviceDiscovery Discovery;
@@ -23,7 +16,7 @@ void DeviceDiscovery::begin() {
   // If we already have a station connection, start immediately and announce.
   // Otherwise handle() will start the socket the first time STA connectivity
   // is (re)acquired.
-  if (!apMode && WiFi.status() == WL_CONNECTED) {
+  if (!Runtime.apMode && WiFi.status() == WL_CONNECTED) {
     startSocket();
     broadcastAnnounce();
   }
@@ -32,14 +25,17 @@ void DeviceDiscovery::begin() {
 void DeviceDiscovery::handle(unsigned long now) {
   // STA-only. In AP mode (or once the link drops) tear the socket down so it
   // is rebuilt — and a fresh announce sent — when the station link returns.
-  if (apMode || WiFi.status() != WL_CONNECTED) {
+  if (Runtime.apMode || WiFi.status() != WL_CONNECTED) {
     stopSocket();
     return;
   }
 
+  if (uint32_t(now - _lastPoll) < DISCOVERY_POLL_MS) return;
+  _lastPoll = now;
   if (!_socketStarted) {
     startSocket();
-    broadcastAnnounce();  // self-heal announce on (re)connect
+    broadcastAnnounce();
+    return;
   }
 
   handlePacket();
@@ -51,8 +47,7 @@ void DeviceDiscovery::handle(unsigned long now) {
 
 void DeviceDiscovery::startSocket() {
   if (_socketStarted) return;
-  _udp.begin(DISCOVERY_PORT);
-  _socketStarted = true;
+  _socketStarted = _udp.begin(DISCOVERY_PORT) != 0;
 }
 
 void DeviceDiscovery::stopSocket() {
@@ -66,6 +61,7 @@ void DeviceDiscovery::handlePacket() {
   if (size <= 0) return;
 
   char buf[DISCOVERY_PAYLOAD_MAX];
+  if (size >= (int)sizeof(buf)) { _udp.flush(); return; }
   int len = _udp.read(buf, sizeof(buf) - 1);
   if (len <= 0) return;
   buf[len] = '\0';
@@ -83,23 +79,24 @@ void DeviceDiscovery::handlePacket() {
   }
 }
 
-void DeviceDiscovery::buildPayload(char* out, size_t outLen) {
+size_t DeviceDiscovery::buildPayload(char* out, size_t outLen) {
   JsonDocument doc;
   doc["type"]       = "ANNOUNCE";
   doc["mac"]        = WiFi.macAddress();
-  doc["hostname"]   = hostname + ".local";
-  doc["name"]       = deviceName;
+  doc["hostname"]   = Runtime.hostname + ".local";
+  doc["name"]       = Settings.name;
   doc["ip"]         = WiFi.localIP().toString();
   doc["fw_version"] = FIRMWARE_VERSION;
-  serializeJson(doc, out, outLen);
+  if (doc.overflowed() || measureJson(doc) > outLen) return 0;
+  return serializeJson(doc, out, outLen);
 }
 
 void DeviceDiscovery::sendTo(IPAddress ip, uint16_t port) {
   if (!_socketStarted) return;
-  char payload[DISCOVERY_PAYLOAD_MAX];
-  buildPayload(payload, sizeof(payload));
-  _udp.beginPacket(ip, port);
-  _udp.write(reinterpret_cast<const uint8_t*>(payload), strlen(payload));
+  char payload[640];  // includes JSON escaping and derived hostname
+  size_t n = buildPayload(payload, sizeof(payload));
+  if (!n || !_udp.beginPacket(ip, port)) return;
+  _udp.write(reinterpret_cast<const uint8_t*>(payload), n);
   _udp.endPacket();
 }
 

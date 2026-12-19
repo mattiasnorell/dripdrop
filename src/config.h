@@ -55,6 +55,8 @@ constexpr unsigned long WIFI_STA_FORCED_RETRY_MS = 600000;
 // one network don't collide.
 constexpr const char* MDNS_HOSTNAME = "dripdrop";
 
+constexpr size_t DEVICE_NAME_MAX_BYTES = 63;
+
 // Web server port
 constexpr uint16_t HTTP_PORT = 80;
 
@@ -65,6 +67,7 @@ constexpr uint16_t HTTP_PORT = 80;
 // UDP port for device discovery (listen + announce). Must match the central
 // discovery service.
 constexpr uint16_t DISCOVERY_PORT = 4210;
+constexpr uint32_t DISCOVERY_POLL_MS = 50;
 
 // How often to broadcast an unsolicited heartbeat announce (milliseconds)
 constexpr unsigned long DISCOVERY_HEARTBEAT_INTERVAL_MS = 15000;
@@ -92,8 +95,7 @@ constexpr unsigned long DISCOVERY_HEARTBEAT_INTERVAL_MS = 15000;
 #endif
 
 // Reconnect backoff: starts at the interval and doubles per failed attempt up
-// to the max. Each attempt blocks loop() for at most MQTT_CONNECT_TIMEOUT_SEC
-// (DNS lookups of the broker run on the network worker).
+// to the max. DNS, TCP connect and CONNACK run on the network worker.
 constexpr unsigned long MQTT_RECONNECT_INTERVAL_MS     = 15000;
 constexpr unsigned long MQTT_RECONNECT_MAX_INTERVAL_MS = 300000;
 constexpr uint8_t       MQTT_CONNECT_TIMEOUT_SEC       = 2;
@@ -183,18 +185,18 @@ constexpr uint32_t DEFAULT_MANUAL_MAX_ON_SEC = 3600;
 // Maximum scenario action duration in seconds (default: 4 hours)
 constexpr uint16_t MAX_SCENARIO_DURATION_SEC = 14400;
 
-// Per-scenario structure limits (enforced by validate() on add/update/load)
+// Per-scenario structure limits (enforced by parse() on add/update/load)
 constexpr uint8_t  SCENARIO_MAX_CONDITIONS  = 8;
 constexpr uint8_t  SCENARIO_MAX_ACTIONS     = 8;
 constexpr uint16_t SCENARIO_MAX_NAME_LEN    = 64;
 constexpr uint16_t SCENARIO_MAX_ROW_LEN     = 32;  // display rows (LCD shows 20)
 constexpr uint16_t SCENARIO_MAX_UID_LEN     = 32;
 
-// Upper bound on the serialized size of all scenarios together. The whole set
-// lives in RAM (ScenarioManager::_doc), so this caps its heap footprint.
+// Upper bound on the serialized size of all scenarios together. The typed runtime
+// representation and JSON parsing buffers have separate RAM costs.
 constexpr size_t   SCENARIOS_MAX_JSON_BYTES = 16384;
 
-// Pending jobs (callUrl requests, DNS lookups) for the background network
+// Pending jobs (callUrl requests, broker connections) for the background network
 // worker; further jobs are dropped while it is full.
 constexpr uint8_t  NET_WORKER_QUEUE_SIZE    = 8;
 
@@ -211,7 +213,7 @@ constexpr uint16_t CALL_URL_MAX_BODY_LEN    = 512;
 // Timing Configuration
 // =============================================================================
 
-// How often to evaluate scenarios and timers (milliseconds)
+// How often to evaluate scenarios (milliseconds)
 constexpr unsigned long SCENARIO_CHECK_INTERVAL_MS = 5000;
 
 // Watchdog timeout in milliseconds
@@ -220,6 +222,11 @@ constexpr unsigned long WATCHDOG_TIMEOUT_MS = 8000;
 // =============================================================================
 // Debug Configuration
 // =============================================================================
+
+// Additional heap, task and loop measurements in /system/status
+#ifndef DRIPDROP_DIAGNOSTICS
+  #define DRIPDROP_DIAGNOSTICS 0
+#endif
 
 // Enable/disable debug output (set to 0 for production)
 #ifndef DEBUG_ENABLED

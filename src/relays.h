@@ -28,12 +28,14 @@ public:
    * @param index Relay index (0-based)
    * @param on Target state
    * @param source What is controlling this relay
+   * @param durationMs Independent GPIO cutoff, zero for an untimed output
    * @return true if state changed, false if already in state or invalid index
    */
-  bool setState(uint8_t index, bool on, RelaySource source = RelaySource::MANUAL);
+  bool setState(uint8_t index, bool on, RelaySource source = RelaySource::MANUAL,
+                uint32_t durationMs = 0);
   
   /**
-   * Get relay state from hardware
+   * Get the logical state, reconciled with the GPIO deadline by TimerManager
    * @param index Relay index (0-based)
    * @return Current relay state
    */
@@ -108,11 +110,6 @@ private:
   ChangeHandler _onChange = nullptr;
   
   /**
-   * Write to relay hardware
-   */
-  void writeHardware(uint8_t index, bool on);
-
-  /**
    * Load custom names from LittleFS
    */
   void loadNames();
@@ -120,7 +117,7 @@ private:
   /**
    * Save custom names to LittleFS
    */
-  void saveNames();
+  bool saveNames();
 };
 
 // Global instance

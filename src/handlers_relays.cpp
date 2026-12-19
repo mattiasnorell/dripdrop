@@ -12,7 +12,7 @@
 #include <time.h>
 
 void handleRelayList() {
-  time_t now = time(nullptr);
+  uint32_t now = millis();
 
   JsonDocument doc;
   JsonArray arr = doc.to<JsonArray>();
@@ -34,9 +34,7 @@ void handleRelayList() {
     }
   }
 
-  String output;
-  serializeJson(doc, output);
-  server.send(200, "application/json", output);
+  sendJson(doc);
 }
 
 void handleRelayState() {
@@ -45,7 +43,7 @@ void handleRelayState() {
   int8_t index = Relays.findByRelayId(relayId);
 
   const Relay* relay = Relays.getRelay(index);
-  time_t now = time(nullptr);
+  uint32_t now = millis();
 
   JsonDocument doc;
   doc["relayId"] = relayId;
@@ -57,9 +55,7 @@ void handleRelayState() {
     doc["timerRemaining"] = Timers.getRemainingSeconds(relayId, now);
   }
 
-  String output;
-  serializeJson(doc, output);
-  server.send(200, "application/json", output);
+  sendJson(doc);
 }
 
 void handleRelayUpdate() {
@@ -70,14 +66,16 @@ void handleRelayUpdate() {
   JsonDocument doc;
   if (!parseJsonBody(doc)) return;
 
-  if (doc["customName"].is<const char*>() || doc["customName"].isNull()) {
-    if (doc["customName"].isNull() || doc["customName"].as<const char*>()[0] == '\0') {
-      Relays.setCustomName(index, nullptr);
-    } else {
-      Relays.setCustomName(index, doc["customName"].as<const char*>());
-    }
+  JsonVariantConst name = doc["customName"];
+  if (name.isUnbound() || (!name.isNull() && !name.is<const char*>()) ||
+      strlen(name | "") > 31) {
+    sendJsonError(400, "Invalid relay name");
+    return;
   }
-
+  if (!Relays.setCustomName(index, name | "")) {
+    sendJsonError(500, "Cannot save relay name");
+    return;
+  }
   sendJsonResponse(200, "Relay updated");
 }
 
@@ -85,23 +83,19 @@ void handleRelayOn() {
   uint8_t relayId;
   if (!pathRelayId(relayId)) return;
 
-  Timers.manualOn(relayId);  // starts the failsafe auto-off if configured
-  char d[32];
-  snprintf(d, sizeof(d), "{\"relayId\":%d}", relayId);
-  Mqtt.publishEvent(LogLevel::INFO, LogEvent::RELAY_ON, d);
+  if (!Timers.manualOn(relayId)) {
+    sendJsonError(500, "Cannot arm manual failsafe");
+    return;
+  }
+  Mqtt.publishRelayEvent(LogEvent::RELAY_ON, relayId);
   sendJsonResponse(200, "ok");
 }
 
 void handleRelayOff() {
   uint8_t relayId;
   if (!pathRelayId(relayId)) return;
-  int8_t index = Relays.findByRelayId(relayId);
-
-  Timers.abort(relayId);
-  Relays.setState(index, false, RelaySource::NONE);
-  char d[32];
-  snprintf(d, sizeof(d), "{\"relayId\":%d}", relayId);
-  Mqtt.publishEvent(LogLevel::INFO, LogEvent::RELAY_OFF, d);
+  Timers.off(relayId);
+  Mqtt.publishRelayEvent(LogEvent::RELAY_OFF, relayId);
   sendJsonResponse(200, "ok");
 }
 
@@ -110,9 +104,7 @@ void handleRelaySettingsGet() {
   JsonDocument doc;
   doc["manualMaxOnSeconds"] = Timers.getManualMaxOnSec();
 
-  String output;
-  serializeJson(doc, output);
-  server.send(200, "application/json", output);
+  sendJson(doc);
 }
 
 // POST /system/relays — {"manualMaxOnSeconds": N}, 0 = no limit
@@ -130,14 +122,16 @@ void handleRelaySettingsPost() {
   }
 
   // Applies to the next manual ON; relays already on keep their timers.
-  Timers.setManualMaxOnSec(v.as<uint32_t>());
-  saveSettings();
+  JsonDocument next;
+  Settings.encode(next);
+  next["manualMaxOnSec"] = v;
+  if (!commitSettings(next)) return;
+  Timers.setManualMaxOnSec(Settings.manualMaxOnSec);
   sendJsonResponse(200, "ok");
 }
 
 void handleRelaysAllOff() {
-  Timers.abortAll();
-  Relays.allOff();
+  Timers.allOff();
   Mqtt.publishEvent(LogLevel::INFO, LogEvent::RELAYS_ALL_OFF);
   sendJsonResponse(200, "ok");
 }

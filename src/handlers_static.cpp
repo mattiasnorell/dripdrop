@@ -8,6 +8,9 @@
 #include "api_utils.h"
 #include "AppHtml.h"
 #include <LittleFS.h>
+#include <esp_task_wdt.h>
+#include <lwip/sockets.h>
+#include "timers.h"
 
 static const char* getContentType(const String& path) {
   if (path.endsWith(".html")) return "text/html";
@@ -22,6 +25,38 @@ static const char* getContentType(const String& path) {
 }
 
 static constexpr const char* WEBAPP_DIR = "/webapp";
+
+// WiFiClient::write can wait ten seconds for one full send buffer. Use the
+// connected socket in nonblocking mode and service timers between writes.
+static bool streamAsset(File& file) {
+  WiFiClient client = server.client();
+  int fd = client.fd();
+  if (fd < 0) return false;
+  uint8_t buf[1360];
+  size_t remaining = file.size();
+  uint32_t lastProgress = millis();
+  while (remaining) {
+    const size_t n = file.read(buf, min(remaining, sizeof(buf)));
+    if (!n) return false;
+    size_t offset = 0;
+    while (offset < n) {
+      Timers.check(millis());
+      esp_task_wdt_reset();
+      const int sent = send(fd, buf + offset, n - offset, MSG_DONTWAIT);
+      if (sent > 0) {
+        offset += sent;
+        lastProgress = millis();
+      } else if (sent < 0 && (errno == EAGAIN || errno == EWOULDBLOCK) &&
+                 uint32_t(millis() - lastProgress) < 5000) {
+        delay(2);
+      } else {
+        return false;
+      }
+    }
+    remaining -= n;
+  }
+  return true;
+}
 
 // Open a regular file (not a directory); returns a falsy File otherwise.
 // A single open() instead of exists() + open(): exists() opens the file too.
@@ -44,9 +79,11 @@ static bool serveFile(const String& path) {
   // can be cached forever.
   server.sendHeader("Cache-Control",
     path == "/index.html" ? "no-cache" : "public, max-age=31536000, immutable");
-  // streamFile() adds Content-Encoding: gzip itself when the file name ends
-  // in .gz; the content type comes from the uncompressed name.
-  server.streamFile(f, getContentType(path));
+  if (String(f.name()).endsWith(".gz") && !path.endsWith(".gz"))
+    server.sendHeader("Content-Encoding", "gzip");
+  server.setContentLength(f.size());
+  server.send(200, getContentType(path), "");
+  if (!streamAsset(f)) server.client().stop();
   f.close();
   return true;
 }

@@ -2,8 +2,7 @@
  * DripDrop - Scenario condition evaluation
  *
  * ScenarioManager members that decide whether a scenario's conditions currently
- * hold. Split out of scenarios.cpp; compiled as its own translation unit for the
- * esp32dev build and #included by the native test harness.
+ * hold.
  */
 
 #include "scenarios.h"

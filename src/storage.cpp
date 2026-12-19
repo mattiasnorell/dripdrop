@@ -7,12 +7,13 @@
 
 static bool tmpPathFor(const char* path, char* out, size_t outLen)
 {
-  int n = snprintf(out, outLen, "%s.tmp", path);
+  int n = snprintf(out, outLen, "%s.writing", path);
   return n > 0 && n < (int)outLen;
 }
 
 bool writeFileAtomic(const char* path, const std::function<size_t(File&)>& writer)
 {
+  if (LittleFS.exists(IMPORT_MARKER)) return false;
   char tmpPath[48];
   if (!tmpPathFor(path, tmpPath, sizeof(tmpPath)))
     return false;
@@ -47,15 +48,9 @@ bool writeFileAtomic(const char* path, const std::function<size_t(File&)>& write
 
   if (!LittleFS.rename(tmpPath, path))
   {
-    // Some VFS layers refuse to rename onto an existing file. Removing first
-    // opens a short window; restoreInterruptedWrite() recovers from a power
-    // cut inside it.
-    LittleFS.remove(path);
-    if (!LittleFS.rename(tmpPath, path))
-    {
-      DEBUG_PRINTF("[FS] Rename %s -> %s failed\n", tmpPath, path);
-      return false;
-    }
+    // LittleFS supports atomic replacement. Never delete the live file on error.
+    LittleFS.remove(tmpPath);
+    return false;
   }
   return true;
 }
@@ -71,19 +66,23 @@ bool writeJsonAtomic(const char* path, JsonVariantConst doc)
 void restoreInterruptedWrite(const char* path)
 {
   char tmpPath[48];
-  if (!tmpPathFor(path, tmpPath, sizeof(tmpPath)) || !LittleFS.exists(tmpPath))
-    return;
+  if (!tmpPathFor(path, tmpPath, sizeof(tmpPath))) return;
+  if (LittleFS.exists(tmpPath)) LittleFS.remove(tmpPath);
 
-  if (LittleFS.exists(path))
-  {
-    // The original is intact, so the .tmp is an unfinished write.
-    LittleFS.remove(tmpPath);
+  // Older firmware used .tmp for both unfinished and verified writes.
+  // Only recover complete JSON when the original is missing.
+  if (snprintf(tmpPath, sizeof(tmpPath), "%s.tmp", path) >= (int)sizeof(tmpPath) ||
+      !LittleFS.exists(tmpPath)) return;
+  if (!LittleFS.exists(path)) {
+    File f = LittleFS.open(tmpPath, "r");
+    JsonDocument doc;
+    auto err = deserializeJson(doc, f);
+    f.close();
+    if (!err && (doc.is<JsonObject>() || doc.is<JsonArray>())) {
+      LittleFS.rename(tmpPath, path);
+      return;
+    }
+    if (err == DeserializationError::NoMemory) return;
   }
-  else
-  {
-    // A .tmp is only left without its original by the remove-then-rename
-    // fallback, which runs after the .tmp was verified complete.
-    DEBUG_PRINTF("[FS] Restoring %s from %s\n", path, tmpPath);
-    LittleFS.rename(tmpPath, path);
-  }
+  LittleFS.remove(tmpPath);
 }

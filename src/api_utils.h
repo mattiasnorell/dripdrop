@@ -13,19 +13,24 @@
 #include "types.h"
 #include "config.h"
 
-// Global WebServer instance (defined in dripdrop.cpp)
-extern WebServer server;
+#include "settings.h"
 
-// Global state shared between dripdrop.cpp and handler files
-extern bool apMode;
-extern bool ntpSynced;
-extern String deviceName;
-extern String hostname;    // mDNS hostname, derived from deviceName
-extern String wifiSsid;
-extern String wifiPassword;
+// Core 2.x WebServer::arg returns a String by value. Borrow the body only
+// during the handler to avoid a second allocation of up to 32 KiB.
+class ApiServer : public WebServer {
+public:
+  using WebServer::WebServer;
+  const String* jsonBody() const {
+    for (int i = _currentArgCount - 1; i >= 0; --i)
+      if (_currentArgs[i].key == "plain") return &_currentArgs[i].value;
+    return nullptr;
+  }
+};
+extern ApiServer server;
 
-// Settings persistence (implemented in dripdrop.cpp)
-void saveSettings();
+void sendJson(const JsonDocument& doc, int code = 200);
+bool commitSettings(const JsonDocument& doc);
+bool flushScenarios();
 
 // Re-register mDNS under the hostname for the current deviceName
 // (implemented in dripdrop.cpp)

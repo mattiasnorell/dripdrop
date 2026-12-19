@@ -13,7 +13,7 @@
  * It still happens every WIFI_STA_FORCED_RETRY_MS, so a client that stays
  * connected can't keep the device off its network indefinitely.
  *
- * Reads the wifiSsid / wifiPassword globals and owns the apMode global.
+ * Reads Settings and owns Runtime.apMode.
  */
 
 #ifndef DRIPDROP_WIFI_MANAGER_H

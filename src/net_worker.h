@@ -1,10 +1,8 @@
 /**
  * DripDrop - Background network worker
  *
- * A FreeRTOS task for network work that can block for seconds: DNS lookups
- * (up to ~14 s in lwIP) and outbound HTTP requests. Running it here keeps
- * loop() — the web server, relays, timers and the task watchdog — from ever
- * waiting on a slow or unreachable host.
+ * A FreeRTOS task for network work that can block for seconds: MQTT connection
+ * setup (including DNS) and outbound HTTP requests.
  *
  * Jobs run one at a time, in order. A job must not touch state owned by
  * loop() unless that state is atomic; hand results back through atomics.
@@ -14,7 +12,7 @@
 #define DRIPDROP_NET_WORKER_H
 
 #include <Arduino.h>
-#include <functional>
+#include "config.h"
 
 /**
  * Create the job queue and the worker task. Call once in setup().
@@ -25,7 +23,11 @@ void netWorkerBegin();
  * Queue a job for the worker task.
  * @return false if the queue is full (the job is dropped).
  */
-bool netWorkerPost(std::function<void()> job);
+bool netWorkerPost(void (*callback)());
+#if DRIPDROP_DIAGNOSTICS
+uint32_t netWorkerMinStack();
+uint32_t netWorkerPeak();
+#endif
 
 /**
  * Queue an HTTP request (the scenario callUrl action). The response is ignored.

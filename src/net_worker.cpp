@@ -14,55 +14,77 @@
 static constexpr uint32_t NET_WORKER_STACK_BYTES = 8192;
 static constexpr UBaseType_t NET_WORKER_PRIORITY = 1;  // same as loop()
 
-using Job = std::function<void()>;
+// Queue descriptors only. Each URL owns a slot until the worker releases it.
+struct Request {
+  String url, headers, body;
+  bool post;
+};
+struct Job {
+  void (*callback)();
+  Request* request;
+};
+static Request requests[NET_WORKER_QUEUE_SIZE + 1];
+static QueueHandle_t ready, available;
+static TaskHandle_t worker;
+#if DRIPDROP_DIAGNOSTICS
+static uint32_t peak;
+#endif
 
-static QueueHandle_t s_queue = nullptr;
+static void executeCallUrl(const String&, bool, const String&, const String&);
 
-static void workerTask(void*)
-{
-  for (;;)
-  {
-    Job* raw = nullptr;
-    if (xQueueReceive(s_queue, &raw, portMAX_DELAY) != pdTRUE)
-      continue;
-    std::unique_ptr<Job> job(raw);
-    (*job)();
+static void release(Request* r) {
+  r->url = String();
+  r->headers = String();
+  r->body = String();
+  xQueueSend(available, &r, 0);
+}
+
+static void workerTask(void*) {
+  Job job;
+  for (;;) {
+    if (xQueueReceive(ready, &job, portMAX_DELAY) != pdTRUE) continue;
+    if (job.callback) {
+      job.callback();
+    } else {
+      Request* r = job.request;
+      executeCallUrl(r->url, r->post, r->headers, r->body);
+      release(r);
+    }
   }
 }
 
-void netWorkerBegin()
-{
-  if (s_queue)
+void netWorkerBegin() {
+  if (ready) return;
+  ready = xQueueCreate(NET_WORKER_QUEUE_SIZE, sizeof(Job));
+  available = xQueueCreate(NET_WORKER_QUEUE_SIZE + 1, sizeof(Request*));
+  if (!ready || !available ||
+      xTaskCreatePinnedToCore(workerTask, "net_worker", NET_WORKER_STACK_BYTES, nullptr,
+                              NET_WORKER_PRIORITY, &worker, ARDUINO_RUNNING_CORE) != pdPASS) {
+    if (ready) vQueueDelete(ready);
+    if (available) vQueueDelete(available);
+    ready = available = nullptr;
     return;
-  s_queue = xQueueCreate(NET_WORKER_QUEUE_SIZE, sizeof(Job*));
-  if (!s_queue)
-    return;
-  if (xTaskCreatePinnedToCore(workerTask, "net_worker", NET_WORKER_STACK_BYTES, nullptr,
-                              NET_WORKER_PRIORITY, nullptr, ARDUINO_RUNNING_CORE) != pdPASS)
-  {
-    // No worker: make netWorkerPost() refuse jobs instead of queueing them
-    // forever (callers already handle a refused job).
-    DEBUG_PRINTLN(F("[NET] Worker task creation failed"));
-    vQueueDelete(s_queue);
-    s_queue = nullptr;
   }
+  for (Request& request : requests) release(&request);
 }
 
-bool netWorkerPost(Job job)
-{
-  if (!s_queue)
-    return false;
-  std::unique_ptr<Job> boxed(new Job(std::move(job)));
-  Job* raw = boxed.get();
-  if (xQueueSend(s_queue, &raw, 0) != pdTRUE)
-    return false;  // full: `boxed` frees the job
-  boxed.release();  // now owned by the worker
+#if DRIPDROP_DIAGNOSTICS
+uint32_t netWorkerMinStack() { return worker ? uxTaskGetStackHighWaterMark(worker) : 0; }
+uint32_t netWorkerPeak() { return peak; }
+#endif
+
+static bool enqueue(Job job) {
+  if (!ready || xQueueSend(ready, &job, 0) != pdTRUE) return false;
+#if DRIPDROP_DIAGNOSTICS
+  uint32_t count = uxQueueMessagesWaiting(ready);
+  if (count > peak) peak = count;
+#endif
   return true;
 }
 
-// =============================================================================
-// callUrl
-// =============================================================================
+bool netWorkerPost(void (*callback)()) {
+  return callback && enqueue({callback, nullptr});
+}
 
 static void applyParsedHeaders(HTTPClient& http, const String& raw)
 {
@@ -102,16 +124,17 @@ static void executeCallUrl(const String& url, bool post, const String& headers, 
 
   if (url.startsWith("https://"))
   {
-    // HTTPS: cert verification skipped — standard for embedded devices.
+    // This client does not verify the server certificate.
     // The handshake timeout defaults to 120 s.
-    tls.reset(new WiFiClientSecure);
+    tls.reset(new (std::nothrow) WiFiClientSecure);
+    if (!tls) return;
     tls->setInsecure();
     tls->setHandshakeTimeout(CALL_URL_HANDSHAKE_TIMEOUT_SEC);
-    http.begin(*tls, url);
+    if (!http.begin(*tls, url)) return;
   }
   else
   {
-    http.begin(url);
+    if (!http.begin(url)) return;
   }
   http.setConnectTimeout(CALL_URL_CONNECT_TIMEOUT_MS);
   http.setTimeout(CALL_URL_TIMEOUT_MS);
@@ -127,7 +150,16 @@ static void executeCallUrl(const String& url, bool post, const String& headers, 
 
 bool netWorkerCallUrl(const String& url, bool post, const String& headers, const String& body)
 {
-  return netWorkerPost([url, post, headers, body]() {
-    executeCallUrl(url, post, headers, body);
-  });
+  Request* r;
+  if (!available || url.length() > CALL_URL_MAX_URL_LEN ||
+      headers.length() > CALL_URL_MAX_HEADERS_LEN || body.length() > CALL_URL_MAX_BODY_LEN ||
+      xQueueReceive(available, &r, 0) != pdTRUE) return false;
+  r->post = post;
+  r->url = url;
+  r->headers = headers;
+  r->body = body;
+  if (r->url.length() == url.length() && r->headers.length() == headers.length() &&
+      r->body.length() == body.length() && enqueue({nullptr, r})) return true;
+  release(r);
+  return false;
 }

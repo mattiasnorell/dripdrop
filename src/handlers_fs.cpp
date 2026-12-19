@@ -9,12 +9,19 @@
 
 #include "api_utils.h"
 #include "config.h"
+#include "timers.h"
+#include <esp_task_wdt.h>
 #include <LittleFS.h>
+#include <esp_littlefs.h>
 
 static File fsUploadFile;
+static bool fsUploadOk = false;
+static const char* uploadStage = "/upload.writing";
 
 void handleFsUploadComplete() {
-  sendJsonResponse(200, "uploaded");
+  if (fsUploadOk) sendJsonResponse(200, "uploaded");
+  else sendJsonError(500, "File upload failed");
+  fsUploadOk = false;
 }
 
 void mkdirRecursive(const String& path) {
@@ -79,12 +86,16 @@ static void listDirRecursive(const String& dirPath, JsonArray files) {
 
 void handleFsInfo() {
   JsonDocument doc;
-  doc["total"] = (unsigned int)LittleFS.totalBytes();
-  doc["used"]  = (unsigned int)LittleFS.usedBytes();
-  doc["free"]  = (unsigned int)(LittleFS.totalBytes() - LittleFS.usedBytes());
-  String output;
-  serializeJson(doc, output);
-  server.send(200, "application/json", output);
+  // Both Arduino accessors traverse the filesystem. Read the pair once.
+  size_t total, used;
+  if (esp_littlefs_info("spiffs", &total, &used) != ESP_OK || used > total) {
+    sendJsonError(500, "Cannot read filesystem usage");
+    return;
+  }
+  doc["total"] = total;
+  doc["used"] = used;
+  doc["free"] = total - used;
+  sendJson(doc);
 }
 
 void handleFsList() {
@@ -95,14 +106,14 @@ void handleFsList() {
   doc["path"] = path;
   JsonArray files = doc["files"].to<JsonArray>();
   listDirRecursive(path, files);
-  String output;
-  serializeJson(doc, output);
-  server.send(200, "application/json", output);
+  sendJson(doc);
 }
 
 void handleFsUpload() {
   if (!isApiAuthorized()) return;
 
+  Timers.check(millis());
+  esp_task_wdt_reset();
   HTTPUpload& upload = server.upload();
 
   // Resolved once at UPLOAD_FILE_START; this callback runs for every chunk.
@@ -115,24 +126,20 @@ void handleFsUpload() {
 
     String dir = path.substring(0, path.lastIndexOf('/'));
     if (dir.length() > 1) mkdirRecursive(dir);
-    if (LittleFS.exists(path)) LittleFS.remove(path);
-    fsUploadFile = LittleFS.open(path, "w");
-    DEBUG_PRINTF("[FS] Upload start: %s\n", path.c_str());
+    fsUploadOk = false;
+    fsUploadFile = LittleFS.open(uploadStage, "w");
   } else if (upload.status == UPLOAD_FILE_WRITE) {
-    if (fsUploadFile) fsUploadFile.write(upload.buf, upload.currentSize);
-  } else if (upload.status == UPLOAD_FILE_END) {
+    if (fsUploadFile && fsUploadFile.write(upload.buf, upload.currentSize) != upload.currentSize)
+      fsUploadFile.close();
+  } else if (upload.status == UPLOAD_FILE_END || upload.status == UPLOAD_FILE_ABORTED) {
     if (fsUploadFile) {
       fsUploadFile.close();
-      DEBUG_PRINTF("[FS] Upload done: %s (%u bytes)\n", path.c_str(), upload.totalSize);
+      File check = LittleFS.open(uploadStage, "r");
+      bool complete = upload.status == UPLOAD_FILE_END && check && check.size() == upload.totalSize;
+      check.close();
+      fsUploadOk = complete && LittleFS.rename(uploadStage, path);
     }
-    path = String();
-  } else if (upload.status == UPLOAD_FILE_ABORTED) {
-    // Don't leave a truncated file behind.
-    if (fsUploadFile) {
-      fsUploadFile.close();
-      LittleFS.remove(path);
-    }
-    DEBUG_PRINTF("[FS] Upload aborted: %s\n", path.c_str());
+    if (!fsUploadOk) LittleFS.remove(uploadStage);
     path = String();
   }
 }

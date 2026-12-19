@@ -7,6 +7,7 @@
 #include "api_utils.h"
 #include "scenarios.h"
 #include "mqtt.h"
+#include "timers.h"
 #include <time.h>
 
 void handleScenarioList() {
@@ -16,11 +17,13 @@ void handleScenarioList() {
   server.send(200, "application/json", "");
   server.sendContent("[");
   bool first = true;
-  Scenarios.serializeEach([&first](const String& json) {
+  bool ok = Scenarios.serializeEach([&first](const String& json) {
     if (!first) server.sendContent(",");
     first = false;
     server.sendContent(json);
+    Timers.check(millis());
   });
+  if (!ok) { server.client().stop(); return; }
   server.sendContent("]");
   server.sendContent("");  // terminating chunk
 }
@@ -41,15 +44,13 @@ void handleScenarioAdd() {
   JsonDocument d;
   d["id"] = newId;
   d["name"] = input["name"];
-  Mqtt.publishEventJson(LogLevel::INFO, LogEvent::SCENARIO_ADD, d.as<JsonVariantConst>());
+  Mqtt.publishEvent(LogLevel::INFO, LogEvent::SCENARIO_ADD, d.as<JsonVariantConst>());
 
   JsonDocument response;
   response["message"] = "ok";
   response["id"] = newId;
 
-  String output;
-  serializeJson(response, output);
-  server.send(200, "application/json", output);
+  sendJson(response);
 }
 
 void handleScenarioUpdate() {
@@ -69,7 +70,7 @@ void handleScenarioUpdate() {
   JsonDocument d;
   d["id"] = id;
   d["name"] = input["name"];
-  Mqtt.publishEventJson(LogLevel::INFO, LogEvent::SCENARIO_UPDATE, d.as<JsonVariantConst>());
+  Mqtt.publishEvent(LogLevel::INFO, LogEvent::SCENARIO_UPDATE, d.as<JsonVariantConst>());
   sendJsonResponse(200, "ok");
 }
 
@@ -83,7 +84,7 @@ void handleScenarioDelete() {
 
   JsonDocument d;
   d["id"] = id;
-  Mqtt.publishEventJson(LogLevel::INFO, LogEvent::SCENARIO_DELETE, d.as<JsonVariantConst>());
+  Mqtt.publishEvent(LogLevel::INFO, LogEvent::SCENARIO_DELETE, d.as<JsonVariantConst>());
   sendJsonResponse(200, "ok");
 }
 

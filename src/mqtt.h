@@ -5,8 +5,8 @@
  * Subscribes to command topics for remote relay and timer control.
  * Uses LWT for availability tracking (online/offline).
  *
- * Disabled by default at runtime (_enabled = false).
- * Enable via setEnabled(true) or the GUI (POST /system/mqtt).
+ * Disabled by default at runtime.
+ * Enable via the GUI (POST /system/mqtt).
  */
 
 #ifndef DRIPDROP_MQTT_H
@@ -60,25 +60,10 @@ public:
   void publishSystemStatus();
   void publishSensorReading(const char* uid, float value, const char* type, const char* unit);
   void publishAllSensorReadings();
-  void publishEvent(const char* level, const char* event, const char* details = nullptr);
-  // Like publishEvent(), but details are a JSON value, so user-supplied strings
-  // are escaped. Details too large for the MQTT buffer are dropped and the
-  // event carries "detailsTruncated": true instead.
-  void publishEventJson(const char* level, const char* event, JsonVariantConst details);
-
+  void publishRelayEvent(const char* event, uint8_t relayId, uint32_t seconds = 0);
+  // Details too large for the MQTT buffer are replaced by detailsTruncated.
+  void publishEvent(const char* level, const char* event, JsonVariantConst details = {});
   bool isConnected() const;
-
-  void setServer(const char* server, uint16_t port);
-  void setCredentials(const char* user, const char* password);
-  const String& getServer() const   { return _server; }
-  uint16_t getPort() const          { return _port; }
-  const String& getUser() const     { return _user; }
-  const String& getPassword() const { return _password; }
-
-  void setEnabled(bool enabled);
-  bool getEnabled() const            { return _enabled; }
-
-  void disconnect();
 
   /**
    * Apply changed settings (server, credentials, device name): drop the
@@ -95,28 +80,24 @@ private:
   void subscribe();
   void publishAvailability();
   void buildTopicPrefix();
-  bool brokerAddress(IPAddress& out);
+  void disconnect();
+  void connectWorker();
+  void publishJson(const char* topic, const JsonDocument& doc, bool retained);
   void backOff(unsigned long now);
 
   unsigned long _lastReconnectAttempt = 0;
   unsigned long _reconnectDelay = 0;     // backoff; 0 = try right away
   unsigned long _lastStatePublish = 0;
 
-  // Broker hostname lookup runs on the network worker (DNS can block ~14 s).
-  // _dnsGeneration discards a lookup that finishes after the server changed.
-  std::atomic<uint32_t> _resolvedIp{0};
-  std::atomic<uint32_t> _dnsGeneration{0};
-  std::atomic<bool> _resolving{false};
-  std::atomic<bool> _dnsFailed{false};   // set by the worker, consumed by loop()
-
-  bool _enabled = false;
-  String _server;
+  // Only the worker touches the client from enqueue until connect completes.
+  // Reconfiguration waits for ownership to return to the loop.
+  enum class Connection { Idle, Pending, Success, Failed };
+  std::atomic<Connection> _connection{Connection::Idle};
+  bool _reconfigure = false;
+  String _server, _user, _password, _clientId, _topicPrefix;
   uint16_t _port = MQTT_PORT;
-  String _user;
-  String _password;
-  String _topicPrefix;
 };
 
 extern MqttManager Mqtt;
 
-#endif // DRIPDROP_MQTT_H
+#endif

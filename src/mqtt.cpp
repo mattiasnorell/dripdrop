@@ -10,7 +10,7 @@
 #include "modules.h"
 #include "net_worker.h"
 
-extern String deviceName;
+#include "settings.h"
 
 MqttManager Mqtt;
 
@@ -25,133 +25,85 @@ static const char* sourceToString(RelaySource src) {
 }
 
 void MqttManager::begin() {
-  if (!_enabled) {
-    DEBUG_PRINTLN(F("[MQTT] Disabled"));
-    return;
-  }
-
-  if (_server.length() == 0) {
-    _server = MQTT_SERVER;
-    _port = MQTT_PORT;
-    _user = MQTT_USER;
-    _password = MQTT_PASSWORD;
-  }
-
-  if (_server.length() == 0) {
-    DEBUG_PRINTLN(F("[MQTT] No server configured"));
-    return;
-  }
-
   _mqttClient.setClient(_wifiClient);
-  _mqttClient.setBufferSize(MQTT_BUFFER_SIZE);
-  _mqttClient.setSocketTimeout(2);
+  _mqttClient.setSocketTimeout(MQTT_CONNECT_TIMEOUT_SEC);
   _mqttClient.setCallback([](char* topic, byte* payload, unsigned int length) {
     Mqtt.onMessage(topic, payload, length);
   });
-
   buildTopicPrefix();
-
-  DEBUG_PRINTF("[MQTT] Configured: %s:%d\n", _server.c_str(), _port);
 }
 
 void MqttManager::loop(unsigned long now) {
-  if (!_enabled) return;
-  if (_server.length() == 0) return;
-  if (WiFi.status() != WL_CONNECTED) return;
-
-  if (!_mqttClient.connected()) {
-    reconnect(now);
-  }
-
-  if (_mqttClient.connected()) {
-    _mqttClient.loop();
-
-    if (now - _lastStatePublish >= MQTT_STATE_INTERVAL_MS) {
-      _lastStatePublish = now;
-      publishAllRelayStates();
-      publishSystemStatus();
-      publishAllSensorReadings();
-    }
-  }
-}
-
-// Resolve the broker without blocking: an IP literal is used as is; a
-// hostname is looked up on the network worker and cached. Returns false while
-// no address is known yet.
-bool MqttManager::brokerAddress(IPAddress& out) {
-  if (out.fromString(_server.c_str())) return true;
-
-  uint32_t ip = _resolvedIp.load();
-  if (ip != 0) {
-    out = ip;
-    return true;
-  }
-
-  if (!_resolving.exchange(true)) {
-    String host = _server;
-    uint32_t generation = _dnsGeneration.load();
-    bool queued = netWorkerPost([this, host, generation]() {
-      IPAddress result;
-      bool ok = WiFi.hostByName(host.c_str(), result);
-      if (generation == _dnsGeneration.load()) {
-        if (ok) _resolvedIp.store((uint32_t)result);
-        else _dnsFailed.store(true);
-      }
-      _resolving.store(false);
-    });
-    if (!queued) _resolving.store(false);
-  }
-  return false;
-}
-
-void MqttManager::reconnect(unsigned long now) {
-  if (now - _lastReconnectAttempt < _reconnectDelay) return;
-
-  // A failed lookup counts as a failed attempt, so an unresolvable host is
-  // retried with backoff (checked before brokerAddress() starts a new one).
-  if (_dnsFailed.exchange(false)) {
-    DEBUG_PRINTF("[MQTT] Cannot resolve %s\n", _server.c_str());
-    backOff(now);
+  Connection state = _connection.load();
+  if (state == Connection::Pending) return;
+  if (state != Connection::Idle) _connection.store(Connection::Idle);
+  if (_reconfigure) {
+    reconfigure();
     return;
   }
-
-  IPAddress brokerIp;
-  if (!brokerAddress(brokerIp)) return;  // lookup in progress; check next loop()
-
-  _lastReconnectAttempt = now;
-  _mqttClient.setServer(brokerIp, _port);
-  // Bounds the TCP connect (and later socket I/O) so a dead broker can only
-  // stall loop() briefly. WiFiClient's default connect timeout is 3 s.
-  _wifiClient.setTimeout(MQTT_CONNECT_TIMEOUT_SEC);
-
-  String clientId = "dripdrop-" + deviceName;
-  String willTopic = _topicPrefix + "/status";
-
-  DEBUG_PRINTF("[MQTT] Connecting to %s:%d...\n", _server.c_str(), _port);
-
-  bool connected = _mqttClient.connect(
-    clientId.c_str(),
-    _user.length() ? _user.c_str() : nullptr,
-    _password.length() ? _password.c_str() : nullptr,
-    willTopic.c_str(),
-    1,      // QoS 1
-    true,   // retain
-    "offline"
-  );
-
-  if (connected) {
-    DEBUG_PRINTLN(F("[MQTT] Connected"));
+  if (state == Connection::Failed) backOff(now);
+  if (state == Connection::Success && WiFi.status() != WL_CONNECTED) {
+    _wifiClient.stop();
+    return;
+  }
+  if (!Settings.mqttEnabled || !Settings.mqttServer.length() || WiFi.status() != WL_CONNECTED) return;
+  if (state == Connection::Success) {
     _reconnectDelay = MQTT_RECONNECT_INTERVAL_MS;
     publishAvailability();
     subscribe();
     publishAllRelayStates();
     publishSystemStatus();
     _lastStatePublish = now;
-  } else {
-    DEBUG_PRINTF("[MQTT] Connect failed, rc=%d\n", _mqttClient.state());
-    _resolvedIp.store(0);  // look the broker up again in case it moved
+  }
+  if (!isConnected()) {
+    reconnect(now);
+    return;
+  }
+  _mqttClient.loop();
+  if (now - _lastStatePublish >= MQTT_STATE_INTERVAL_MS) {
+    _lastStatePublish = now;
+    publishAllRelayStates();
+    publishSystemStatus();
+    publishAllSensorReadings();
+  }
+}
+
+void MqttManager::reconnect(unsigned long now) {
+  if (now - _lastReconnectAttempt < _reconnectDelay) return;
+  _lastReconnectAttempt = now;
+  _server = Settings.mqttServer;
+  _user = Settings.mqttUser;
+  _password = Settings.mqttPassword;
+  _port = Settings.mqttPort;
+  _clientId = "dripdrop-" + Settings.name;
+  if (_server != Settings.mqttServer || _user != Settings.mqttUser ||
+      _password != Settings.mqttPassword || _clientId.length() != 9 + Settings.name.length() ||
+      _topicPrefix.length() != 9 + Settings.name.length()) {
+    buildTopicPrefix();
+    backOff(now);
+    return;
+  }
+  _connection.store(Connection::Pending);
+  if (!netWorkerPost([]() { Mqtt.connectWorker(); })) {
+    _connection.store(Connection::Idle);
     backOff(now);
   }
+}
+
+void MqttManager::connectWorker() {
+  IPAddress ip;
+  String will = _topicPrefix + "/status";
+  bool ok = will.length() == _topicPrefix.length() + 7 &&
+            (ip.fromString(_server.c_str()) || WiFi.hostByName(_server.c_str(), ip)) &&
+            _mqttClient.setBufferSize(MQTT_BUFFER_SIZE);
+  if (ok) {
+    _mqttClient.setServer(ip, _port);
+    _wifiClient.setTimeout(MQTT_CONNECT_TIMEOUT_SEC);
+    ok = _mqttClient.connect(_clientId.c_str(), _user.length() ? _user.c_str() : nullptr,
+                             _password.length() ? _password.c_str() : nullptr,
+                             will.c_str(), 1, true, "offline");
+  }
+  _connection.store(ok ? Connection::Success : Connection::Failed);
 }
 
 // Schedule the next attempt: 15 s, 30 s, 60 s, ... up to the max.
@@ -212,8 +164,7 @@ void MqttManager::onMessage(char* topic, byte* payload, unsigned int length) {
     if (strcasecmp(msg, "ON") == 0) {
       Timers.manualOn(relayId);  // starts the failsafe auto-off if configured
     } else if (strcasecmp(msg, "OFF") == 0) {
-      Timers.abort(relayId);
-      Relays.setState(index, false, RelaySource::NONE);
+      Timers.off(relayId);
     } else {
       publishRelayState(relayId);  // unknown command: echo the current state
     }
@@ -240,7 +191,7 @@ void MqttManager::onMessage(char* topic, byte* payload, unsigned int length) {
 }
 
 void MqttManager::publishRelayState(uint8_t relayId) {
-  if (!_mqttClient.connected()) return;
+  if (!isConnected()) return;
 
   int8_t index = Relays.findByRelayId(relayId);
   if (index < 0) return;
@@ -258,7 +209,7 @@ void MqttManager::publishRelayState(uint8_t relayId) {
     n += snprintf(payload + n, sizeof(payload) - n,
                   ",\"lastRunStart\":%ld", (long)relay->lastRunStart);
   }
-  time_t now = time(nullptr);
+  uint32_t now = millis();
   if (Timers.isActive(relayId, now) && n < (int)sizeof(payload)) {
     n += snprintf(payload + n, sizeof(payload) - n,
                   ",\"timerRemaining\":%lu",
@@ -268,7 +219,7 @@ void MqttManager::publishRelayState(uint8_t relayId) {
     snprintf(payload + n, sizeof(payload) - n, "}");
   }
 
-  char topic[64];
+  char topic[96];
   snprintf(topic, sizeof(topic), "%s/relay/%d/state", _topicPrefix.c_str(), relayId);
   _mqttClient.publish(topic, payload, true);
 }
@@ -280,7 +231,7 @@ void MqttManager::publishAllRelayStates() {
 }
 
 void MqttManager::publishSystemStatus() {
-  if (!_mqttClient.connected()) return;
+  if (!isConnected()) return;
 
   char payload[160];
   snprintf(payload, sizeof(payload),
@@ -288,30 +239,30 @@ void MqttManager::publishSystemStatus() {
            (unsigned long)millis(),
            (unsigned long)ESP.getFreeHeap(),
            (int)WiFi.RSSI(),
-           (time(nullptr) > MIN_VALID_UNIX_TIME) ? "true" : "false",
+           Runtime.ntpSynced.load() ? "true" : "false",
            (unsigned)Relays.getActiveCount());
 
-  char topic[64];
+  char topic[96];
   snprintf(topic, sizeof(topic), "%s/system/state", _topicPrefix.c_str());
   _mqttClient.publish(topic, payload, true);
 }
 
 void MqttManager::publishSensorReading(const char* uid, float value,
                                        const char* type, const char* unit) {
-  if (!_mqttClient.connected()) return;
+  if (!isConnected()) return;
 
-  char payload[128];
-  snprintf(payload, sizeof(payload),
-           "{\"device\":\"%s\",\"value\":%.2f,\"type\":\"%s\",\"unit\":\"%s\"}",
-           deviceName.c_str(), value, type ? type : "", unit ? unit : "");
-
+  JsonDocument doc;
+  doc["device"] = Settings.name;
+  doc["value"] = value;
+  doc["type"] = type ? type : "";
+  doc["unit"] = unit ? unit : "";
   char topic[96];
-  snprintf(topic, sizeof(topic), "%s/sensor/%s", _topicPrefix.c_str(), uid);
-  _mqttClient.publish(topic, payload, true);
+  int n = snprintf(topic, sizeof(topic), "%s/sensor/%s", _topicPrefix.c_str(), uid);
+  if (n > 0 && n < (int)sizeof(topic)) publishJson(topic, doc, true);
 }
 
 void MqttManager::publishAllSensorReadings() {
-  if (!_mqttClient.connected()) return;
+  if (!isConnected()) return;
 
   uint8_t count = Modules.registeredCount();
   for (uint8_t i = 0; i < count; i++) {
@@ -328,72 +279,52 @@ void MqttManager::publishAllSensorReadings() {
 }
 
 bool MqttManager::isConnected() const {
-  return _mqttClient.connected();
-}
-
-void MqttManager::setServer(const char* server, uint16_t port) {
-  if (_server != server) {
-    _dnsGeneration++;     // a lookup still in flight is for the old server
-    _resolvedIp.store(0);
-  }
-  _server = server;
-  _port = port;
-}
-
-void MqttManager::setCredentials(const char* user, const char* password) {
-  _user = user;
-  _password = password;
-}
-
-void MqttManager::setEnabled(bool enabled) {
-  _enabled = enabled;
-  if (!enabled) disconnect();
+  return _connection.load() == Connection::Idle && _mqttClient.connected();
 }
 
 void MqttManager::reconfigure() {
+  if (_connection.load() != Connection::Idle) {
+    _reconfigure = true;
+    return;
+  }
+  _reconfigure = false;
   disconnect();
-  _reconnectDelay = 0;  // connect again right away
-  if (_enabled) begin();
+  _reconnectDelay = 0;
+  buildTopicPrefix();
 }
 
 void MqttManager::disconnect() {
-  if (_mqttClient.connected()) {
+  if (isConnected()) {
     String topic = _topicPrefix + "/status";
     _mqttClient.publish(topic.c_str(), "offline", true);
     _mqttClient.disconnect();
   }
 }
 
-void MqttManager::publishEvent(const char* level, const char* event, const char* details) {
-  if (!_mqttClient.connected()) return;
-
-  // `details` is already a JSON object string built by the caller, so splice it
-  // in directly instead of parsing and re-serializing it through ArduinoJson.
-  char payload[MQTT_BUFFER_SIZE];
-  int n = snprintf(payload, sizeof(payload),
-                   "{\"app\":\"dripdrop\",\"module\":\"%s\",\"level\":\"%s\",\"event\":\"%s\"",
-                   deviceName.c_str(), level, event);
-  if (details && details[0] != '\0' && n < (int)sizeof(payload)) {
-    n += snprintf(payload + n, sizeof(payload) - n, ",\"details\":%s", details);
-  }
-  if (n < (int)sizeof(payload)) {
-    snprintf(payload + n, sizeof(payload) - n, "}");
-  }
-
-  char topic[64];
-  snprintf(topic, sizeof(topic), "%s/event", _topicPrefix.c_str());
-  _mqttClient.publish(topic, payload);
+void MqttManager::publishRelayEvent(const char* event, uint8_t relayId, uint32_t seconds) {
+  if (!isConnected()) return;
+  JsonDocument details;
+  details["relayId"] = relayId;
+  if (seconds) details["duration"] = seconds;
+  if (!details.overflowed()) publishEvent(LogLevel::INFO, event, details.as<JsonVariantConst>());
 }
 
-void MqttManager::publishEventJson(const char* level, const char* event, JsonVariantConst details) {
-  if (!_mqttClient.connected()) return;
+void MqttManager::publishJson(const char* topic, const JsonDocument& doc, bool retained) {
+  if (doc.overflowed() || measureJson(doc) + strlen(topic) + 7 > MQTT_BUFFER_SIZE) return;
+  char payload[MQTT_BUFFER_SIZE];
+  size_t n = serializeJson(doc, payload, sizeof(payload));
+  _mqttClient.publish(topic, reinterpret_cast<const uint8_t*>(payload), n, retained);
+}
 
-  char topic[64];
+void MqttManager::publishEvent(const char* level, const char* event, JsonVariantConst details) {
+  if (!isConnected()) return;
+
+  char topic[96];
   snprintf(topic, sizeof(topic), "%s/event", _topicPrefix.c_str());
 
   JsonDocument doc;
   doc["app"]    = "dripdrop";
-  doc["module"] = deviceName;
+  doc["module"] = Settings.name;
   doc["level"]  = level;
   doc["event"]  = event;
   if (!details.isNull()) doc["details"] = details;
@@ -406,11 +337,9 @@ void MqttManager::publishEventJson(const char* level, const char* event, JsonVar
     doc["detailsTruncated"] = true;
   }
 
-  char payload[MQTT_BUFFER_SIZE];
-  size_t n = serializeJson(doc, payload, sizeof(payload));
-  _mqttClient.publish(topic, reinterpret_cast<const uint8_t*>(payload), n, false);
+  publishJson(topic, doc, false);
 }
 
 void MqttManager::buildTopicPrefix() {
-  _topicPrefix = "dripdrop/" + deviceName;
+  _topicPrefix = "dripdrop/" + Settings.name;
 }

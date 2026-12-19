@@ -1,102 +1,76 @@
-/**
- * DripDrop - OTA Update Handlers
- *
- * POST /ota/upload     — streams a firmware binary into flash and reboots.
- * POST /ota/upload-fs  — streams a LittleFS image into the FS partition and reboots.
- * Uses the ESP32 built-in Update library via the existing WebServer.
- */
-
+// Firmware and filesystem uploads share the same WebServer lifecycle.
 #include <Update.h>
 #include <LittleFS.h>
 #include <esp_task_wdt.h>
 #include "api_utils.h"
-#include "config.h"
+#include "relays.h"
+#include "scenarios.h"
+#include "timers.h"
 
-// --- Firmware ---
+namespace {
+enum class UploadState { Empty, Busy, Writing, Failed, Done };
+UploadState state = UploadState::Empty;
+
+void finishWriting(bool filesystem, bool success) {
+  if (!success) {
+    if (Update.isRunning()) Update.abort();
+    if (filesystem) LittleFS.begin(false);
+  }
+  esp_task_wdt_add(nullptr);
+  state = success ? UploadState::Done : UploadState::Failed;
+}
+
+void uploadImage(bool filesystem) {
+  if (!isApiAuthorized()) return;
+  HTTPUpload& upload = server.upload();
+  if (upload.status == UPLOAD_FILE_START) {
+    if (Relays.getActiveCount()) {
+      state = UploadState::Busy;
+      return;
+    }
+    if (!Scenarios.flush()) {
+      state = UploadState::Failed;
+      return;
+    }
+    esp_task_wdt_delete(nullptr);
+    if (filesystem) LittleFS.end();
+    state = UploadState::Writing;
+    if (!Update.begin(UPDATE_SIZE_UNKNOWN, filesystem ? U_SPIFFS : U_FLASH))
+      finishWriting(filesystem, false);
+    return;
+  }
+  if (state == UploadState::Busy) {
+    // The server still drains the rejected multipart request.
+    Timers.check(millis());
+    esp_task_wdt_reset();
+  }
+  if (state != UploadState::Writing) return;
+  if (upload.status == UPLOAD_FILE_WRITE) {
+    if (Update.write(upload.buf, upload.currentSize) != upload.currentSize)
+      finishWriting(filesystem, false);
+  } else if (upload.status == UPLOAD_FILE_END) {
+    finishWriting(filesystem, Update.end(true));
+  } else if (upload.status == UPLOAD_FILE_ABORTED) {
+    finishWriting(filesystem, false);
+    state = UploadState::Empty;
+  }
+}
+}
+
+void handleOtaUpload() { uploadImage(false); }
+void handleOtaFsUpload() { uploadImage(true); }
 
 void handleOtaUploadComplete() {
-  if (Update.hasError()) {
-    esp_task_wdt_add(NULL);
-    sendJsonResponse(500, "update failed");
+  const UploadState result = state;
+  state = UploadState::Empty;
+  if (result == UploadState::Busy) {
+    sendJsonError(409, "Stop irrigation before updating");
+  } else if (result != UploadState::Done) {
+    sendJsonError(500, "Update failed");
   } else {
     sendJsonResponse(200, "ok");
-    server.client().stop();  // flush TCP before chip resets
+    server.client().stop();
     delay(500);
     ESP.restart();
-  }
-}
-
-void handleOtaUpload() {
-  if (!isApiAuthorized()) return;
-
-  HTTPUpload& upload = server.upload();
-
-  if (upload.status == UPLOAD_FILE_START) {
-    esp_task_wdt_delete(NULL);
-    DEBUG_PRINTLN(F("[OTA] Firmware update started"));
-    if (!Update.begin(UPDATE_SIZE_UNKNOWN, U_FLASH)) {
-      DEBUG_PRINTF("[OTA] begin failed: %s\n", Update.errorString());
-    }
-  } else if (upload.status == UPLOAD_FILE_WRITE) {
-    if (Update.write(upload.buf, upload.currentSize) != upload.currentSize) {
-      DEBUG_PRINTF("[OTA] write failed: %s\n", Update.errorString());
-    }
-  } else if (upload.status == UPLOAD_FILE_END) {
-    if (Update.end(true)) {
-      DEBUG_PRINTF("[OTA] Firmware success: %u bytes\n", upload.totalSize);
-    } else {
-      DEBUG_PRINTF("[OTA] end failed: %s\n", Update.errorString());
-    }
-  } else if (upload.status == UPLOAD_FILE_ABORTED) {
-    // Client went away mid-upload; the completion handler will not run.
-    DEBUG_PRINTLN(F("[OTA] Firmware upload aborted"));
-    Update.abort();
-    esp_task_wdt_add(NULL);
-  }
-}
-
-// --- Filesystem image ---
-
-void handleOtaFsUploadComplete() {
-  if (Update.hasError()) {
-    LittleFS.begin(true);   // remount so the device stays usable
-    esp_task_wdt_add(NULL);
-    sendJsonResponse(500, "update failed");
-  } else {
-    sendJsonResponse(200, "ok");
-    server.client().stop();  // flush TCP before chip resets
-    delay(500);
-    ESP.restart();
-  }
-}
-
-void handleOtaFsUpload() {
-  if (!isApiAuthorized()) return;
-
-  HTTPUpload& upload = server.upload();
-
-  if (upload.status == UPLOAD_FILE_START) {
-    esp_task_wdt_delete(NULL);
-    DEBUG_PRINTLN(F("[OTA] FS update started"));
-    LittleFS.end();  // unmount before writing to the partition
-    if (!Update.begin(UPDATE_SIZE_UNKNOWN, U_SPIFFS)) {
-      DEBUG_PRINTF("[OTA] FS begin failed: %s\n", Update.errorString());
-    }
-  } else if (upload.status == UPLOAD_FILE_WRITE) {
-    if (Update.write(upload.buf, upload.currentSize) != upload.currentSize) {
-      DEBUG_PRINTF("[OTA] FS write failed: %s\n", Update.errorString());
-    }
-  } else if (upload.status == UPLOAD_FILE_END) {
-    if (Update.end(true)) {
-      DEBUG_PRINTF("[OTA] FS success: %u bytes\n", upload.totalSize);
-    } else {
-      DEBUG_PRINTF("[OTA] FS end failed: %s\n", Update.errorString());
-    }
-  } else if (upload.status == UPLOAD_FILE_ABORTED) {
-    // Client went away mid-upload; the completion handler will not run.
-    DEBUG_PRINTLN(F("[OTA] FS upload aborted"));
-    Update.abort();
-    LittleFS.begin(true);   // remount so the device stays usable
-    esp_task_wdt_add(NULL);
   }
 }

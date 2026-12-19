@@ -1,81 +1,79 @@
-/**
- * DripDrop - Config Export/Import Handlers
- *
- * GET  /config/export  — returns all config files bundled as one JSON object.
- *                        Passwords (WiFi, MQTT) are left out.
- * POST /config/import  — restores config files from a bundled JSON, then reboots.
- *                        Passwords missing from it are kept from this device.
- */
-
 #include "api_utils.h"
-#include "config.h"
+#include "config_import.h"
 #include "scenarios.h"
 #include "modules.h"
+#include "timers.h"
 #include "storage.h"
-#include "mqtt.h"
 #include <LittleFS.h>
 
-static void loadFileIntoDoc(JsonDocument& out, const char* key, const char* path) {
-  File f = LittleFS.open(path, "r");
-  if (!f) {
-    out[key] = nullptr;
-    return;
+static bool streamConfigFile(const char* path) {
+  if (!LittleFS.exists(path)) {
+    server.sendContent("null");
+    return true;
   }
-  JsonDocument tmp;
-  deserializeJson(tmp, f);
-  f.close();
-  out[key].set(tmp.as<JsonVariant>());
+  File f = LittleFS.open(path, "r");
+  if (!f || !f.size()) return false;
+  char chunk[512];
+  size_t remaining = f.size();
+  while (remaining) {
+    size_t n = f.readBytes(chunk, min(remaining, sizeof(chunk)));
+    if (!n) return false;
+    server.sendContent(chunk, n);
+    remaining -= n;
+    Timers.check(millis());
+  }
+  return true;
 }
 
 void handleConfigExport() {
-  JsonDocument doc;
-  loadFileIntoDoc(doc, "settings",   SETTINGS_FILE);
-  loadFileIntoDoc(doc, "scenarios",  SCENARIOS_FILE);
-  loadFileIntoDoc(doc, "modules",    MODULES_FILE);
-  loadFileIntoDoc(doc, "relayNames", RELAY_NAMES_FILE);
-
-  // Secrets stay on the device; import puts them back (see below).
-  JsonObject settings = doc["settings"];
-  settings.remove("wifiPassword");
-  settings.remove("mqttPassword");
-
-  String output;
-  serializeJson(doc, output);
-  server.send(200, "application/json", output);
+  if (LittleFS.exists(IMPORT_MARKER)) {
+    sendJsonError(503, "Reboot to complete pending import");
+    return;
+  }
+  if (!flushScenarios()) return;
+  JsonDocument settings;
+  if (LittleFS.exists(SETTINGS_FILE)) {
+    File f = LittleFS.open(SETTINGS_FILE, "r");
+    if (!f || deserializeJson(settings, f) || !settings.is<JsonObject>()) {
+      sendJsonError(500, "Cannot read settings");
+      return;
+    }
+    settings.remove("wifiPassword");
+    settings.remove("mqttPassword");
+  }
+  String json;
+  size_t expected = measureJson(settings);
+  if (!json.reserve(expected) || serializeJson(settings, json) != expected || json.length() != expected) {
+    sendJsonError(503, "Insufficient memory");
+    return;
+  }
+  server.setContentLength(CONTENT_LENGTH_UNKNOWN);
+  server.send(200, "application/json", "");
+  server.sendContent(R"({"settings":)");
+  server.sendContent(json);
+  const struct { const char* key; const char* path; } files[] = {
+    {R"(,"scenarios":)", SCENARIOS_FILE}, {R"(,"modules":)", MODULES_FILE},
+    {R"(,"relayNames":)", RELAY_NAMES_FILE}
+  };
+  for (auto& file : files) {
+    server.sendContent(file.key);
+    if (!streamConfigFile(file.path)) {
+      server.client().stop(); // abort an incomplete transfer
+      return;
+    }
+  }
+  server.sendContent("}");
+  server.sendContent("");
 }
 
 void handleConfigImport() {
   JsonDocument doc;
   if (!parseJsonBody(doc, MAX_CONFIG_IMPORT_BODY_LEN)) return;
-
-  // Exports carry no passwords. Keep this device's own where the backup
-  // points at the same network / broker, so restoring a backup to the device
-  // it came from doesn't log it out of WiFi and MQTT.
-  JsonObject settings = doc["settings"];
-  if (!settings.isNull()) {
-    if (!settings["wifiPassword"].is<const char*>() && wifiPassword.length() > 0 &&
-        wifiSsid == (settings["wifiSsid"] | "")) {
-      settings["wifiPassword"] = wifiPassword;
-    }
-    if (!settings["mqttPassword"].is<const char*>() && Mqtt.getPassword().length() > 0 &&
-        Mqtt.getServer() == (settings["mqttServer"] | "") &&
-        Mqtt.getUser() == (settings["mqttUser"] | "")) {
-      settings["mqttPassword"] = Mqtt.getPassword();
-    }
+  switch (importConfig(doc)) {
+    case ImportResult::Invalid: sendJsonError(400, "Invalid configuration"); return;
+    case ImportResult::Failed: sendJsonError(500, "Cannot save configuration"); return;
+    case ImportResult::Saved: break;
   }
-
-  struct { const char* key; const char* path; } files[] = {
-    {"settings",   SETTINGS_FILE},
-    {"scenarios",  SCENARIOS_FILE},
-    {"modules",    MODULES_FILE},
-    {"relayNames", RELAY_NAMES_FILE},
-  };
-
-  for (auto& entry : files) {
-    if (doc[entry.key].isNull()) continue;
-    writeJsonAtomic(entry.path, doc[entry.key]);
-  }
-
   sendJsonResponse(200, "Rebooting...");
   delay(500);
   ESP.restart();

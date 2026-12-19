@@ -4,7 +4,7 @@
  * If-this-then-that automation rules evaluated on a 5-second interval.
  * Scenarios are persisted to LittleFS as a single JSON file and parsed once
  * (on load/add/update) into typed structs, so the periodic check never touches
- * JSON or compares strings.
+ * the JSON configuration.
  */
 
 #ifndef DRIPDROP_SCENARIOS_H
@@ -14,6 +14,7 @@
 #include <ArduinoJson.h>
 #include <functional>
 #include <vector>
+#include <memory>
 #include "config.h"
 #include "types.h"
 #include "scenario_keys.h"
@@ -58,6 +59,17 @@ enum class ActionType : uint8_t
   DISPLAY_TEXT  // not DISPLAY: the ESP32 core #defines it
 };
 
+struct UrlAction {
+  String url, headers, body;
+  bool post = false;
+};
+
+struct DisplayAction {
+  String rows[4];
+  uint32_t timeout = 0;
+};
+
+// Only text actions allocate a payload. Relay actions have no strings.
 struct Action
 {
   ActionType type;
@@ -65,17 +77,23 @@ struct Action
   bool on = false;            // RELAY
   uint32_t duration = 0;      // RELAY on: auto-off seconds (as configured)
   uint8_t cmd = 0;            // DRIVER
-  bool post = false;          // CALL_URL: POST (true) or GET
-  uint32_t timeout = 0;       // DISPLAY_TEXT: seconds
-  String uid;                 // DRIVER module UID
-  String url;                 // CALL_URL
-  String headers;             // CALL_URL raw "Key: Value" lines
-  String body;                // CALL_URL POST body
-  String rows[4];             // DISPLAY_TEXT
+  std::unique_ptr<String> uid;
+  std::unique_ptr<UrlAction> request;
+  std::unique_ptr<DisplayAction> display;
 };
+
+#ifdef ESP32
+static_assert(sizeof(Action) <= 24, "Check scenario action RAM budget");
+#endif
 
 struct Scenario
 {
+  Scenario() = default;
+  Scenario(Scenario&&) = default;
+  Scenario& operator=(Scenario&&) = default;
+  Scenario(const Scenario&) = delete;
+  Scenario& operator=(const Scenario&) = delete;
+
   uint16_t id = 0;
   String name;
   bool isActive = false;
@@ -130,7 +148,7 @@ public:
    * Call emit() once per scenario, in order, with that scenario's JSON object
    * (including lastRun). Lets callers stream the list without building it all.
    */
-  void serializeEach(const std::function<void(const String &)> &emit) const;
+  bool serializeEach(const std::function<void(const String &)> &emit) const;
 
   /**
    * Serialize all scenarios as one JSON array (including lastRun).
@@ -142,11 +160,10 @@ public:
    */
   uint8_t count() const { return _scenarios.size(); }
 
-  /**
-   * Flush pending save if debounce delay has elapsed.
-   * Call from loop().
-   */
-  void maybeSave(unsigned long now);
+  bool saveFailed() const { return _saveFailed; }
+  bool flush();  // persist pending changes before export or restart
+  bool validImport(JsonArrayConst entries) const;
+  void maybeSave(unsigned long now);  // debounce writes in loop()
 
   /**
    * Immediately execute a scenario's actions, bypassing condition evaluation.
@@ -160,6 +177,7 @@ public:
 private:
   std::vector<Scenario> _scenarios;
   bool _dirty = false;
+  bool _saveFailed = false;
   unsigned long _dirtyTime = 0;
 
   // Cache of sensor reads within a single check() cycle, keyed by I²C address.
@@ -186,7 +204,7 @@ private:
   /**
    * Set s.jsonSize to the scenario's size as stored (id must be set).
    */
-  void measure(Scenario &s) const;
+  bool measure(Scenario &s) const;
 
   /**
    * Write a scenario's persisted fields (plus lastRun if withRuntime) to out.
@@ -228,7 +246,7 @@ private:
   /**
    * Execute all actions for a scenario.
    */
-  void executeActions(const std::vector<Action> &actions, time_t now);
+  void executeActions(const Scenario &scenario);
 
   /**
    * Record a fire (manual or automatic) and publish the MQTT event.

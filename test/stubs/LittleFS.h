@@ -19,6 +19,8 @@
 struct StubFsState {
   std::map<std::string, std::string> files;
   bool truncateOnClose = false;
+  std::string failRenameTo;
+  size_t writes = 0;
 };
 
 inline StubFsState& stubFs() {
@@ -76,11 +78,13 @@ private:
 
 class LittleFSClass {
 public:
+  void end() {}
   bool begin(bool formatOnFail = false) { (void)formatOnFail; return true; }
 
   File open(const char* path, const char* mode = "r") {
     bool writing = mode && mode[0] == 'w';
     if (writing) {
+      ++stubFs().writes;
       stubFs().files[path] = std::string();  // "w" creates/truncates at open
       return File(path, true);
     }
@@ -90,6 +94,7 @@ public:
   bool exists(const char* path) { return stubFs().files.count(path) > 0; }
   bool remove(const char* path) { return stubFs().files.erase(path) > 0; }
   bool rename(const char* from, const char* to) {
+    if (stubFs().failRenameTo == to) return false;
     auto it = stubFs().files.find(from);
     if (it == stubFs().files.end()) return false;
     std::string data = it->second;
