@@ -15,25 +15,26 @@ build:
 	@mkdir -p $(BUILD_DIR)
 	docker compose run --rm --build build
 
-# One deployment path for Make and standalone use. Build only once.
+# Build once per deployment. --built prevents ota.sh from invoking Make again.
 ota-firmware ota-fs ota-webapp ota: build
 	./ota.sh --built $@
 
 wait-online:
 	./ota.sh --built $@
 
-# First-time USB flash: firmware only
+# Local PlatformIO upload over USB. Leave LittleFS intact.
 flash:
 	$(PIO) run -e esp32dev -t upload
 
-# First-time USB flash: firmware + LittleFS (use only on a fresh device with no config)
+# Flash local firmware and rebuild LittleFS from the Docker dashboard only.
+# This replaces all device settings.
 flash-all: build
 	$(PIO) run -e esp32dev -t upload
 	@set -e; stage=$$(mktemp -d); trap 'rm -rf "$$stage"' EXIT; \
 	  cp -R "$(BUILD_DIR)/webapp" "$$stage/webapp"; \
 	  PLATFORMIO_DATA_DIR="$$stage" $(PIO) run -e esp32dev -t uploadfs
 
-# Report firmware flash/RAM usage (and per-symbol breakdown via -v)
+# Report local firmware flash and RAM usage.
 size:
 	$(PIO) run -e esp32dev -t size
 

@@ -1,11 +1,10 @@
 # DripDrop custom partition table (4 MB flash).
 # Reclaims ~512 KB from the oversized filesystem into the two OTA app slots.
-# App slots: 1.5 MB each (was 1.25 MB). Filesystem: 896 KB (was 1.44 MB);
-# the React webapp build is ~590 KB, leaving ample headroom.
+# Each app slot holds 1.5 MiB. LittleFS shares 896 KiB between the compressed
+# dashboard, device settings and temporary files used during config restores.
 #
-# NOTE: changing the partition table cannot be done over HTTP OTA (that only
-# rewrites an app slot). Devices already in the field need a one-time serial
-# reflash to adopt this layout.
+# NOTE: HTTP OTA can replace firmware or LittleFS. Changing the partition
+# table requires a one-time serial reflash.
 #
 # Name,     Type, SubType,  Offset,   Size
 nvs,        data, nvs,      0x9000,   0x5000,

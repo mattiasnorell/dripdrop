@@ -2,7 +2,7 @@
 
 ## Reproduce the measurements
 
-Run these commands from the project root. The Docker build uses the dashboard repository configured in `.env` and writes to `build/`. These commands leave the device untouched.
+Run these commands from the project root. `make build` uses the Compose `export` target to unpack the binaries and dashboard into `build/`. Set the dashboard repository in `.env` as described in the [build instructions](../README.md#building). These commands leave the device untouched.
 
 ```sh
 pio test -e native

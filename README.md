@@ -68,7 +68,7 @@ dripdrop/
 │   ├── DeviceDiscovery.cpp/h # UDP announce/discover
 │   ├── handlers_*.cpp        # HTTP handlers, one file per API area
 │   └── AppHtml.h             # WiFi provisioning page (served when no webapp is installed)
-├── data/                     # Local PlatformIO filesystem input. Docker builds its own image.
+├── data/                     # LittleFS input for local PlatformIO builds
 ├── test/
 │   ├── stubs/                # Arduino/hardware stubs for native tests
 │   ├── test_api/             # HTTP handlers, OTA and configuration round trips
@@ -77,8 +77,8 @@ dripdrop/
 │   ├── test_modules/         # ModuleManager tests
 │   ├── test_scenarios/       # ScenarioManager tests
 │   └── test_timers/          # TimerManager tests
-├── Dockerfile                # Build dashboard and firmware, then export artifacts with BusyBox
-├── docker-compose.yml        # Build service — outputs firmware.bin, littlefs.bin, webapp/
+├── Dockerfile                # Build firmware and dashboard, package artifacts.tar.gz
+├── docker-compose.yml        # Run the BusyBox export target with ./build mounted at /output
 ├── Makefile                  # Build and OTA deployment targets
 ├── ota.sh                    # Build, then upload firmware and dashboard per device
 ├── partitions.csv            # Flash layout (2 × 1.5 MiB app slots, 896 KiB LittleFS)
@@ -103,8 +103,11 @@ Scenario edits are saved after two seconds of inactivity. A power loss during th
 
 ### Prerequisites
 
-- [Docker](https://docs.docker.com/get-docker/) and `make` for the standard build
-- A `.env` file in the project root (copy from `.env.example`):
+- [Docker](https://docs.docker.com/get-docker/) with Compose v2 and `make` for the standard build
+- Bash and `curl` for OTA uploads
+- Local PlatformIO for USB flashing, `make size` and native tests
+
+Copy `.env.example` to `.env` if you don't already have one. Set `WEBAPP_REPO` to the dashboard Git URL. **Keep credentials out of the URL** because Docker can print it in build logs.
 
 ```env
 WEBAPP_REPO=https://github.com/mattiasnorell/dripdrop-control.git
@@ -112,27 +115,56 @@ DEVICE_IPS=dripdrop.local
 API_KEY=
 ```
 
-`DEVICE_IPS` is a space-separated list of IPs or hostnames for the OTA targets. Set `API_KEY` if the devices are built with `API_AUTH_ENABLED`; the OTA targets and `ota.sh` then send it as `X-API-Key`.
+For OTA, list device IPs or hostnames in `DEVICE_IPS`, separated by spaces. If the firmware has `API_AUTH_ENABLED` enabled, set `API_KEY` to the matching key. The upload script sends it as `X-API-Key`. Enabling authentication in the firmware is a separate [compile-time setting](#configuration).
 
-The Docker build clones and builds the webapp, gzips its text assets (the device serves the `.gz` files with `Content-Encoding: gzip`), and builds the firmware and LittleFS image.
+### Build with Docker
 
-`make build` uses the Compose `export` target to unpack the files into `build/` with BusyBox. The default Dockerfile target is a non-runnable `scratch` image containing only `/artifacts.tar.gz`. To save that archive directly, set `WEBAPP_REPO` in your shell and run `docker build --build-arg WEBAPP_REPO --output type=local,dest=build .`.
+Run `make build` from the project root. Docker builds the React dashboard, gzips HTML, JavaScript, CSS, SVG and JSON files, and packages the dashboard into LittleFS. The device serves compressed files with `Content-Encoding: gzip`. Docker leaves the local `data/` directory untouched.
+
+Compose runs the `export` target with BusyBox and unpacks three outputs into `build/`. Each run replaces the previous `build/webapp/` directory.
+
+| Output | Used by |
+|--------|---------|
+| `build/firmware.bin` | Firmware OTA |
+| `build/littlefs.bin` | Full filesystem OTA. Contains the dashboard and replaces all saved configuration |
+| `build/webapp/` | Dashboard-only OTA and `make flash-all` |
+
+Docker can reuse the cached Git checkout when the dashboard repository changes at the same URL. To fetch the latest dashboard and refresh the outputs, run `docker compose build --no-cache build` followed by `docker compose run --rm build`. This also rebuilds the toolchain layers.
+
+### Export a single archive
+
+The default Dockerfile target, `artifacts`, uses `scratch` and contains only `/artifacts.tar.gz`. It has no executable. Both targets leave Node.js, Python and PlatformIO in the build cache.
+
+To save the archive directly, set `WEBAPP_REPO` in your shell. Plain `docker build` does not load the Compose `.env` file.
+
+```sh
+export WEBAPP_REPO=https://github.com/mattiasnorell/dripdrop-control.git
+docker build --build-arg WEBAPP_REPO --output type=local,dest=build .
+tar -tzf build/artifacts.tar.gz
+```
+
+This writes only the archive. Use `make build` for the unpacked files.
 
 ### Makefile targets
+
+Each OTA target builds once, then updates the devices in order. Running `./ota.sh` directly invokes `make ota`.
 
 | Target | Description |
 |--------|-------------|
 | `make build` | Build firmware, LittleFS image and webapp files via Docker into `build/` |
-| `make ota` | `ota-firmware`, wait for the device to reboot, then `ota-webapp` (`ota.sh` does the same, after building) |
+| `make ota` | Upload firmware, wait for the device to respond, then replace its dashboard |
 | `make ota-webapp` | Clear `/webapp` on the device and upload the webapp files; config untouched |
 | `make ota-firmware` | Upload the firmware binary |
 | `make ota-fs` | Replace the entire LittleFS image (wipes config — use with care) |
-| `make flash` | USB flash: firmware only |
+| `make wait-online` | Poll each device at `/api/v1/system/ping` without building or uploading |
+| `make flash` | Compile locally and flash firmware over USB, preserving LittleFS |
 | `make flash-all` | USB flash with local firmware and the dashboard from the Docker build (replaces all config) |
 | `make size` | Report firmware flash/RAM usage |
 | `make clean` | Remove `build/` |
 
 ### PlatformIO (without Docker)
+
+Local `buildfs` and `uploadfs` use `data/`. To include a dashboard, populate `data/webapp/` first. Check for local configuration files before flashing. **Uploading the filesystem replaces all saved settings.**
 
 ```
 pio run -e esp32dev                 # compile
@@ -141,7 +173,9 @@ pio run -e esp32dev -t uploadfs     # flash data/ as the LittleFS image
 pio device monitor -e esp32dev      # serial monitor (115200 baud)
 ```
 
-### Flashing with esptool only
+### Create a merged image with PlatformIO and flash with esptool
+
+This procedure includes the partition table and a fresh LittleFS image from `data/`. Back up device settings first.
 
 ```sh
 pio run -e esp32dev
