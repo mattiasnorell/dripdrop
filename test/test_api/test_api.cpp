@@ -2,6 +2,7 @@
 #include <LittleFS.h>
 #include <Update.h>
 #include "api_utils.h"
+#include "modules.h"
 #include "relays.h"
 #include "scenarios.h"
 #include "timers.h"
@@ -102,8 +103,62 @@ void test_scan_checks_timer_during_probes() {
   TEST_ASSERT_FALSE(Relays.getState(0));
 }
 
+void test_settings_snapshot_matches_sections_and_omits_secrets() {
+  Settings.wifiPassword = "secret-wifi";
+  Settings.mqttPassword = "secret-mqtt";
+  Settings.name = "garden";
+  Runtime.apMode = false;
+  handleSystemSettings();
+  TEST_ASSERT_EQUAL(200, server.code);
+  TEST_ASSERT_TRUE(server.response.find("secret") == std::string::npos);
+  JsonDocument snapshot;
+  TEST_ASSERT_FALSE(deserializeJson(snapshot, server.response));
+  TEST_ASSERT_EQUAL(4, snapshot.size());
+  TEST_ASSERT_EQUAL_STRING("garden", snapshot["device"]["name"].as<const char*>());
+  const struct { const char* key; void (*get)(); } sections[] = {
+    {"device", handleSystemNameGet}, {"relays", handleRelaySettingsGet},
+    {"mqtt", handleSystemMqttGet}, {"wifi", handleSystemWifiGet}
+  };
+  for (auto section : sections) {
+    section.get();
+    String expected;
+    serializeJson(snapshot[section.key], expected);
+    TEST_ASSERT_EQUAL_STRING(expected.c_str(), server.response.c_str());
+  }
+  Runtime.apMode = true;
+  handleSystemSettings();
+  Runtime.apMode = false;
+  TEST_ASSERT_FALSE(deserializeJson(snapshot, server.response));
+  TEST_ASSERT_TRUE(snapshot["wifi"]["ssid"].isNull());
+  TEST_ASSERT_TRUE(snapshot["wifi"]["apMode"].as<bool>());
+  TEST_ASSERT_FALSE(snapshot["wifi"]["connected"].as<bool>());
+}
+
+void test_readings_skip_drivers_and_isolate_failures() {
+  Wire.stub_reset();
+  Modules.begin();
+  handleModuleReadings();
+  TEST_ASSERT_EQUAL_STRING("[]", server.response.c_str());
+  LittleFS.stub_write(MODULES_FILE, R"([{"uid":"bad","addr":8},{"uid":"motor","role":1,"addr":9},{"uid":"ok","addr":10}])");
+  Modules.begin();
+  SensorResponse good = {0, 12.5f};
+  Wire.stub_setResponse(10, CMD_GET_READING, (uint8_t*)&good, sizeof(good));
+  handleModuleReadings();
+  TEST_ASSERT_EQUAL(200, server.code);
+  JsonDocument readings;
+  TEST_ASSERT_FALSE(deserializeJson(readings, server.response));
+  TEST_ASSERT_EQUAL(2, readings.size());
+  TEST_ASSERT_EQUAL_STRING("bad", readings[0]["uid"].as<const char*>());
+  TEST_ASSERT_TRUE(readings[0]["value"].isNull());
+  TEST_ASSERT_EQUAL_STRING("ok", readings[1]["uid"].as<const char*>());
+  TEST_ASSERT_TRUE(readings[1]["value"].as<float>() == 12.5f);
+  Wire.stub_reset();
+}
+
 int main() {
   UNITY_BEGIN();
+  RUN_TEST(test_settings_snapshot_matches_sections_and_omits_secrets);
+  RUN_TEST(test_readings_skip_drivers_and_isolate_failures);
   RUN_TEST(test_scan_checks_timer_during_probes);
   RUN_TEST(test_export_flushes_pending_changes_and_omits_credentials);
   RUN_TEST(test_import_failure_does_not_reboot);

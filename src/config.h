@@ -274,7 +274,7 @@ constexpr unsigned long DISPLAY_UPDATE_INTERVAL_MS = 1000;
 // Version Information
 // =============================================================================
 
-#define FIRMWARE_VERSION "4.7.5"
+#define FIRMWARE_VERSION "4.8.0"
 #define FIRMWARE_NAME "DripDrop"
 
 // =============================================================================

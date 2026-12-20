@@ -99,14 +99,6 @@ void handleRelayOff() {
   sendJsonResponse(200, "ok");
 }
 
-// GET /system/relays — relay-wide settings
-void handleRelaySettingsGet() {
-  JsonDocument doc;
-  doc["manualMaxOnSeconds"] = Timers.getManualMaxOnSec();
-
-  sendJson(doc);
-}
-
 // POST /system/relays — {"manualMaxOnSeconds": N}, 0 = no limit
 void handleRelaySettingsPost() {
   JsonDocument doc;

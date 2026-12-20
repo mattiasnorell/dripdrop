@@ -38,6 +38,7 @@ public:
   String macAddress() const { return "00:11:22:33:44:55"; }
   bool hostByName(const char*, IPAddress&) { return true; }
   int status() const { return WL_CONNECTED; }
+  String SSID() const { return "garden"; }
   int RSSI() const { return -45; }
   const char* macAddress(char* buf) const { if (buf) buf[0] = '\0'; return buf; }
 };

@@ -10,6 +10,9 @@
 #include <time.h>
 
 void sendJson(const JsonDocument& doc, int code) {
+#if DRIPDROP_DIAGNOSTICS
+  const uint32_t started = micros();
+#endif
   String body;
   const size_t expected = measureJson(doc);
   if (doc.overflowed() || !body.reserve(expected) || serializeJson(doc, body) != expected ||
@@ -17,7 +20,14 @@ void sendJson(const JsonDocument& doc, int code) {
     server.send(503, "application/json", R"({"error":"Insufficient memory"})");
     return;
   }
+#if DRIPDROP_DIAGNOSTICS
+  Runtime.maxJsonUs = max(Runtime.maxJsonUs, uint32_t(micros() - started));
+  const uint32_t sending = millis();
+#endif
   server.send(code, "application/json", body);
+#if DRIPDROP_DIAGNOSTICS
+  Runtime.maxJsonSendMs = max(Runtime.maxJsonSendMs, uint32_t(millis() - sending));
+#endif
 }
 
 bool commitSettings(const JsonDocument& doc) {

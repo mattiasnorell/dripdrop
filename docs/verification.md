@@ -49,6 +49,9 @@ Use a bench controller with disconnected valves and a backup of its settings. Ad
 | `largestFreeBlock` | Largest currently allocatable block, in bytes |
 | `loopStackMinBytes`, `workerStackMinBytes` | Minimum observed free stack per task. A missing worker reports zero. |
 | `workerQueuePeak` | Highest sampled number of waiting jobs |
+| `maxAcceptToApiMs` | Longest time from WebServer accepting a client to entering an authenticated API handler. Excludes TCP handshake and time waiting in the listen queue. |
+| `maxApiHandlerMs` | Longest authenticated API handler including sending the response. Upload callbacks are excluded. |
+| `maxJsonUs`, `maxJsonSendMs` | Peak time to size and serialize JSON in microseconds and to send the JSON response in milliseconds. |
 | `maxLoopMs` | Longest observed interval between loop starts since boot |
 
 1. Record idle values after WiFi and MQTT settle. Load a full scenario set, exercise URL and display actions, export settings and repeat. Check for declining free heap or shrinking contiguous blocks across repeated runs. Use heap tracing on comparable idle runs to check the target of 95% fewer discovery allocations.

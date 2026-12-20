@@ -25,7 +25,14 @@ static void api(const Uri& uri, HTTPMethod method, Handler handler) {
   server.on(uri, method, [handler]() {
     sendCorsHeaders();
     if (!checkApiAuth()) return;
+#if DRIPDROP_DIAGNOSTICS
+    const uint32_t start = millis();
+    Runtime.maxAcceptToApiMs = max(Runtime.maxAcceptToApiMs, server.clientAgeMs());
+#endif
     handler();
+#if DRIPDROP_DIAGNOSTICS
+    Runtime.maxApiHandlerMs = max(Runtime.maxApiHandlerMs, uint32_t(millis() - start));
+#endif
   });
 }
 
@@ -55,6 +62,7 @@ void setupRoutes() {
   server.on("/", HTTP_GET, handleRoot);
 
   // System
+  api(API "/system/settings", HTTP_GET, handleSystemSettings);
   api(API "/system/status", HTTP_GET, handleSystemStatus);
   publicApi(API "/system/ip", HTTP_GET, handleSystemIp);
   publicApi(API "/system/ping", HTTP_GET, handleSystemPing);
@@ -94,6 +102,7 @@ void setupRoutes() {
   // Modules — register /modules/{}/register before /modules/{} so the longer
   // pattern is tested first by the router
   api(API "/modules", HTTP_GET, handleModuleList);
+  api(API "/modules/readings", HTTP_GET, handleModuleReadings);
   api(API "/modules/scan", HTTP_POST, handleModuleScan);
   api(UriBraces(API "/modules/{}/register"), HTTP_POST, handleModuleRegister);
   api(UriBraces(API "/modules/{}/reading"), HTTP_GET, handleModuleReading);

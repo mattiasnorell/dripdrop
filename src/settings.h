@@ -28,6 +28,10 @@ struct DeviceRuntime {
   bool configReady = false;
 #if DRIPDROP_DIAGNOSTICS
   uint32_t maxLoopMs = 0;
+  uint32_t maxAcceptToApiMs = 0;
+  uint32_t maxApiHandlerMs = 0;
+  uint32_t maxJsonUs = 0;
+  uint32_t maxJsonSendMs = 0;
 #endif
 };
 

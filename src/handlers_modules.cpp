@@ -88,6 +88,25 @@ void handleModuleCommand() {
   sendJsonResponse(200, "OK");
 }
 
+// Read each registered sensor once. A failed read only affects its own row.
+void handleModuleReadings() {
+  JsonDocument doc;
+  JsonArray rows = doc.to<JsonArray>();
+  ModuleInfo info;
+  for (uint8_t i = 0; Modules.getRegistered(i, info); ++i) {
+    if (info.role != ROLE_SENSOR) continue;
+    JsonObject row = rows.add<JsonObject>();
+    row["uid"] = info.uid;
+    SensorResponse resp;
+    if (Modules.readModule(info.addr, resp)) row["value"] = resp.value;
+    else row["value"] = nullptr;
+    Timers.check(millis());
+    esp_task_wdt_reset();
+    yield();
+  }
+  sendJson(doc);
+}
+
 void handleModuleReading() {
   String uid = server.pathArg(0);
   uint8_t addr = Modules.addrForUid(uid.c_str());

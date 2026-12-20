@@ -20,6 +20,10 @@
 class ApiServer : public WebServer {
 public:
   using WebServer::WebServer;
+#if DRIPDROP_DIAGNOSTICS
+  // Arduino core 2.x sets _statusChange when it accepts the current client.
+  uint32_t clientAgeMs() const { return millis() - _statusChange; }
+#endif
   const String* jsonBody() const {
     for (int i = _currentArgCount - 1; i >= 0; --i)
       if (_currentArgs[i].key == "plain") return &_currentArgs[i].value;

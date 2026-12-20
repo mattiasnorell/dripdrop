@@ -19,6 +19,7 @@ void handleSystemStatus() {
 
   JsonDocument doc;
   doc["firmware"] = FIRMWARE_VERSION;
+  doc["batchReads"] = true;
   doc["uptime"] = status.uptime;
   char uptimeFormatted[24];
   snprintf(uptimeFormatted, sizeof(uptimeFormatted), "%lud %luh %lum",
@@ -34,6 +35,10 @@ void handleSystemStatus() {
   doc["workerStackMinBytes"] = netWorkerMinStack();
   doc["workerQueuePeak"] = netWorkerPeak();
   doc["maxLoopMs"] = Runtime.maxLoopMs;
+  doc["maxAcceptToApiMs"] = Runtime.maxAcceptToApiMs;
+  doc["maxApiHandlerMs"] = Runtime.maxApiHandlerMs;
+  doc["maxJsonUs"] = Runtime.maxJsonUs;
+  doc["maxJsonSendMs"] = Runtime.maxJsonSendMs;
 #endif
   doc["wifiConnected"] = status.wifiConnected;
   doc["wifiRssi"] = status.wifiRssi;
@@ -109,13 +114,6 @@ void handleSystemReboot() {
   ESP.restart();
 }
 
-void handleSystemNameGet() {
-  JsonDocument doc;
-  doc["name"] = Settings.name;
-
-  sendJson(doc);
-}
-
 void handleSystemNamePost() {
   JsonDocument doc;
   if (!parseJsonBody(doc)) return;
@@ -132,32 +130,6 @@ void handleSystemNamePost() {
   Mqtt.reconfigure();  // topics and client ID are derived from the name
   restartMdns();       // and so is the .local hostname
   sendJsonResponse(200, "ok");
-}
-
-void handleSystemMqttGet() {
-  JsonDocument doc;
-  doc["enabled"]   = Settings.mqttEnabled;
-  doc["server"]    = Settings.mqttServer;
-  doc["port"]      = Settings.mqttPort;
-  doc["user"]      = Settings.mqttUser;
-  doc["connected"] = Mqtt.isConnected();
-
-  sendJson(doc);
-}
-
-void handleSystemWifiGet() {
-  JsonDocument doc;
-  if (Runtime.apMode) {
-    doc["ssid"] = nullptr;
-    doc["connected"] = false;
-    doc["apMode"] = true;
-  } else {
-    doc["ssid"] = WiFi.SSID();
-    doc["connected"] = WiFi.status() == WL_CONNECTED;
-    doc["apMode"] = false;
-  }
-
-  sendJson(doc);
 }
 
 void handleSystemWifiPost() {

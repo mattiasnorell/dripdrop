@@ -266,7 +266,8 @@ A missing key returns `401`, a wrong one `403`.
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
-| GET | `/system/status` | Firmware version, uptime, heap, WiFi, time, active relays/scenarios |
+| GET | `/system/settings` | Snapshot with `device`, `relays`, `wifi` and `mqtt` objects matching their individual GETs (`device` matches `/system/name`). Passwords are omitted. |
+| GET | `/system/status` | Firmware version, uptime, heap, WiFi, time, active relays/scenarios. `batchReads: true` advertises both snapshot routes. |
 | GET | `/system/ping` | Health check — `{"message":"pong"}` |
 | GET | `/system/ip` | Device IP as plain text |
 | GET | `/system/time` | `{"unixTime", "synced", "formatted", "dayOfWeek"}` |
@@ -394,6 +395,7 @@ Modules are Arduino Nano-based I²C devices (addresses `0x08`–`0x77`). Each is
 | POST | `/modules/{uid}/register` | Register a module from the last scan |
 | POST | `/modules/{uid}` | Update `customName` (31 bytes), `unit` (4 bytes) and/or `publish` |
 | DELETE | `/modules/{uid}` | Unregister |
+| GET | `/modules/readings` | All registered sensors, e.g. `[{"uid":"A","value":22.5},{"uid":"B","value":null}]`. A failed sensor returns null. Drivers are skipped. |
 | GET | `/modules/{uid}/reading` | Current reading `{"value": 22.5}` |
 | POST | `/modules/{uid}/command` | Send `{"cmd": 1}` to a driver module |
 
